@@ -27,8 +27,8 @@ from pyclashbot.detection.image_rec import (
 # ===== Battle ==========================================================
 
 
-def check_if_in_battle(emulator):
-    iar_bgr = emulator.screenshot()
+def check_if_in_battle(emulator, image: numpy.ndarray | None = None):
+    iar_bgr = emulator.screenshot() if image is None else image
     if iar_bgr is None:
         return False
 
@@ -76,7 +76,7 @@ def check_if_in_battle(emulator):
     if check_mode(coords_1v1) or check_mode(coords_2v2):
         # A fresh main menu can satisfy the gold/bright battle pixels (Pass Royale
         # button); the main-menu check disambiguates the two screens.
-        return not check_if_on_clash_main_menu(emulator)
+        return not check_if_on_clash_main_menu(emulator, iar_bgr)
 
     return False
 
@@ -300,11 +300,12 @@ def check_pixels_for_win_in_battle_log(emulator) -> bool:
 # ===== Clash main menu =================================================
 
 
-def check_if_on_clash_main_menu(emulator) -> bool:
+def check_if_on_clash_main_menu(emulator, image: numpy.ndarray | None = None) -> bool:
     """Checks if the user is on the clash main menu.
     Returns True if on main menu, False if not.
     """
-    image = emulator.screenshot()
+    if image is None:
+        image = emulator.screenshot()
     pixels = [
         image[14][209],  # white
         image[14][325],  # white
