@@ -60,6 +60,12 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 
+# How long step() waits for the server's reply before returning no action. At
+# ~100 ms cloud RTT this absorbs the reply inside the current tick instead of
+# leaving the action queued until the next one.
+DEFAULT_REPLY_WAIT_S = 0.2
+_REPLY_POLL_INTERVAL_S = 0.01
+
 
 class _Connection(Protocol):
     """Opaque transport connection handle."""
@@ -238,6 +244,7 @@ class RemotePlaySource:
         fallback_enabled: bool = False,
         stale_after_s: float = DEFAULT_STALE_AFTER_S,
         response_timeout_s: float = DEFAULT_RESPONSE_TIMEOUT_S,
+        reply_wait_s: float = DEFAULT_REPLY_WAIT_S,
         hz: float = DEFAULT_HZ,
         jpeg_quality: int = JPEG_QUALITY,
         want: tuple[Literal["state", "play"], ...] = ("play",),
@@ -257,6 +264,8 @@ class RemotePlaySource:
             raise ValueError("stale_after_s must be non-negative")
         if response_timeout_s <= 0:
             raise ValueError("response_timeout_s must be positive")
+        if reply_wait_s < 0:
+            raise ValueError("reply_wait_s must be non-negative")
 
         min_stale_after_s = 1.0 / hz
         if stale_after_s < min_stale_after_s:
@@ -283,6 +292,7 @@ class RemotePlaySource:
             self.fallback = None
         self.stale_after_s = stale_after_s
         self.response_timeout_s = response_timeout_s
+        self.reply_wait_s = reply_wait_s
         self.hz = hz
         self.jpeg_quality = jpeg_quality
         self.want = want
@@ -364,8 +374,8 @@ class RemotePlaySource:
 
         try:
             image = encode_frame_bgr(frame_bgr, quality=self.jpeg_quality)
-            now = time.monotonic()
-            self._sent_at[int(seq)] = now
+            sent_at = time.monotonic()
+            self._sent_at[int(seq)] = sent_at
             self._prune_sent_at()
 
             self._client.send_frame(
@@ -378,7 +388,8 @@ class RemotePlaySource:
                 want=self.want,
                 consent_training=self.consent_training,
             )
-            messages = [message for raw in self._client.drain() if (message := _parse_message(raw)) is not None]
+            messages = self._drain_until_reply(int(seq))
+            now = time.monotonic()
             # Actions for the frame just sent (or the previous one) are still
             # fresh; anything older than the last completed frame is stale.
             action = self._select_action(
@@ -439,7 +450,18 @@ class RemotePlaySource:
             ) from exc
 
         if not self.auth_token and not self.hello_metadata and not self.model_version:
-            return cast("CnPClient", Client(self.url, **kwargs))
+            return cast(
+                "CnPClient",
+                Client(
+                    self.url,
+                    session_id=self.session_id,
+                    consent_training=self.consent_training,
+                    client_name=self.client_name,
+                    client_version=self.client_version,
+                    connect_timeout=self.connect_timeout,
+                    request_timeout=self.request_timeout,
+                ),
+            )
         return self._extended_client(Client)(self.url, **kwargs)
 
     def _extended_client(self, base: type[_ClientBase]) -> Callable[..., CnPClient]:
@@ -458,13 +480,24 @@ class RemotePlaySource:
                     raise RemotePlaySourceUnavailableError(
                         "remote play requires 'websockets'; install clash-net-lib[client]",
                     ) from exc
-                open_kwargs: dict[str, object] = {
-                    "max_size": 1 << 20,
-                    "open_timeout": self.connect_timeout,
-                }
                 if headers:
-                    open_kwargs["additional_headers"] = headers
-                return cast("_Connection", connect(self.url, **open_kwargs))
+                    return cast(
+                        "_Connection",
+                        connect(
+                            self.url,
+                            max_size=1 << 20,
+                            open_timeout=self.connect_timeout,
+                            additional_headers=headers,
+                        ),
+                    )
+                return cast(
+                    "_Connection",
+                    connect(
+                        self.url,
+                        max_size=1 << 20,
+                        open_timeout=self.connect_timeout,
+                    ),
+                )
 
             def _send(self, connection: _Connection, message: Mapping[str, object]) -> None:
                 outbound = dict(message)
@@ -485,6 +518,36 @@ class RemotePlaySource:
         token = self.auth_token.strip()
         value = token if " " in token else f"Bearer {token}"
         return {self.auth_header: value}
+
+    def _drain_until_reply(self, seq: int) -> list[PlayEnvelope | ErrorEnvelope]:
+        """Collect messages, waiting briefly for the reply to ``seq``.
+
+        Returns as soon as a play (or fatal error) for ``seq`` arrives, so a
+        ~100 ms cloud round trip no longer costs a full fight-loop tick.
+        ``reply_wait_s=0`` keeps the old non-blocking drain behaviour.
+        """
+        client = self._client
+        if client is None:
+            return []
+
+        wait_s = self.reply_wait_s
+        deadline = time.monotonic() + wait_s
+        messages: list[PlayEnvelope | ErrorEnvelope] = []
+        while True:
+            messages.extend(message for raw in client.drain() if (message := _parse_message(raw)) is not None)
+            if wait_s <= 0 or any(self._is_reply_for(message, seq) for message in messages):
+                return messages
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return messages
+            time.sleep(min(_REPLY_POLL_INTERVAL_S, remaining))
+
+    @staticmethod
+    def _is_reply_for(message: PlayEnvelope | ErrorEnvelope, seq: int) -> bool:
+        if message.get("type") == "error":
+            error_seq = message.get("seq")
+            return error_seq is None or error_seq == seq
+        return message.get("type") == "play" and message.get("seq") == seq
 
     def _select_action(
         self,

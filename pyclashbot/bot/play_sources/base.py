@@ -26,8 +26,9 @@ __all__ = [
 # Fixed capture geometry used by the bot and by CNP frame messages.
 FRAME_W = 419
 FRAME_H = 633
-# q85 is load-bearing for the server-side size gate.
-JPEG_QUALITY = 85
+# q75 at 4:4:4 chroma keeps the purple hand-card "ready" glow and stays well
+# under the CNP 128 KiB frame cap.
+JPEG_QUALITY = 75
 # CNP arena rectangle used when the server sends normalized coordinates only.
 DEFAULT_PLAY_REGION = (50, 57, 367, 477)
 DEFAULT_HZ = 3.0
@@ -76,7 +77,15 @@ def encode_frame_bgr(frame_bgr: np.ndarray, *, quality: int = JPEG_QUALITY) -> b
         raise ValueError(
             f"frame must be {FRAME_W}x{FRAME_H} (WxH), got {frame_bgr.shape[1]}x{frame_bgr.shape[0]}",
         )
-    ok, buffer = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    # Full 4:4:4 chroma: the default 4:2:0 subsampling destroys the saturated
+    # purple/pink "card ready" glow the policy uses to spot playable cards.
+    params = [
+        int(cv2.IMWRITE_JPEG_QUALITY),
+        int(quality),
+        int(cv2.IMWRITE_JPEG_SAMPLING_FACTOR),
+        int(cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444),
+    ]
+    ok, buffer = cv2.imencode(".jpg", frame_bgr, params)
     if not ok:
         raise ValueError("could not JPEG-encode frame")
     return buffer.tobytes()

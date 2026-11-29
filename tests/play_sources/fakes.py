@@ -134,6 +134,7 @@ def make_remote_source(
     model_version: str | None = None,
     stale_after_s: float = DEFAULT_STALE_AFTER_S,
     hz: float = DEFAULT_HZ,
+    reply_wait_s: float = 0.0,
 ) -> RemotePlaySource:
     return RemotePlaySource(
         "wss://example.invalid/cnp",
@@ -146,6 +147,7 @@ def make_remote_source(
         model_version=model_version,
         stale_after_s=stale_after_s,
         hz=hz,
+        reply_wait_s=reply_wait_s,
     )
 
 
