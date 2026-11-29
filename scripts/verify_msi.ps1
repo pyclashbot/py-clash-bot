@@ -71,9 +71,9 @@ function Open-MsiDatabase {
     return $script:Installer.OpenDatabase($Path, 0)
 }
 
-# Query an MSI table and return a list of objects with a .Values array (one
-# string per column).  Missing/unreadable tables produce a warning and no rows
-# so the individual checks fail with a useful message instead of crashing.
+# Query an MSI table into $Rows (see Add-MsiRows below). Missing/unreadable
+# tables produce a warning and no rows so the individual checks fail with a
+# useful message instead of crashing.
 #
 # Use PowerShell's native late-bound COM member access rather than
 # .GetType().InvokeMember(...): the Installer object is an IDispatch COM
@@ -81,19 +81,33 @@ function Open-MsiDatabase {
 # dispatch parameterised properties such as Record.StringData(index) or
 # Record.FieldCount.  Native binding is also what the Windows Installer
 # automation samples use.
-function Get-MsiRows {
+# Fill $Rows with one string array per MSI row (index 0 is the first selected
+# column). Missing/unreadable tables produce a warning and no rows so the
+# individual checks fail with a useful message instead of crashing.
+#
+# Two deliberate choices, both learned from failures on the Windows runner:
+#
+#  * Native late-bound COM member access instead of .GetType().InvokeMember().
+#    The Installer is an IDispatch COM object and reflection over its
+#    System.__ComObject wrapper does not reliably dispatch parameterised
+#    properties such as Record.StringData(index).
+#  * Rows are written into a caller-owned list and are plain arrays, not
+#    objects with a .Values property. Returning them through the function
+#    pipeline (and re-wrapping them) produced rows whose columns could not be
+#    read back, so indexing $row[0] is the only access path used.
+function Add-MsiRows {
     param(
         $Database,
         [string]$Sql,
-        [int]$ColumnCount
+        [int]$ColumnCount,
+        $Rows
     )
 
-    $rows = New-Object System.Collections.Generic.List[object]
     try {
         $view = $Database.OpenView($Sql)
     } catch {
         Write-Host "WARN  could not open MSI table for query [$Sql]: $($_.Exception.Message)" -ForegroundColor Yellow
-        return $rows
+        return
     }
 
     try {
@@ -107,13 +121,11 @@ function Get-MsiRows {
             for ($index = 1; $index -le $ColumnCount; $index++) {
                 $values[$index - 1] = [string]$record.StringData($index)
             }
-            $rows.Add([pscustomobject]@{ Values = $values })
+            $Rows.Add($values)
         }
     } finally {
         $view.Close()
     }
-
-    return $rows
 }
 
 function Get-LongName {
@@ -186,30 +198,30 @@ function Show-TableDump {
     Write-Host ''
     Write-Host '--- Property table ---'
     foreach ($row in $PropertyRows) {
-        Write-Host ('  {0} = {1}' -f $row.Values[0], $row.Values[1])
+        Write-Host ('  {0} = {1}' -f $row[0], $row[1])
     }
 
     Write-Host '--- CustomAction table (Action / Source / Target) ---'
     foreach ($row in $CustomActionRows) {
-        Write-Host ('  {0} | {1} | {2}' -f $row.Values[0], $row.Values[1], $row.Values[2])
+        Write-Host ('  {0} | {1} | {2}' -f $row[0], $row[1], $row[2])
     }
 
     Write-Host '--- Shortcut table (Shortcut / Directory_ / Name / Target) ---'
     foreach ($row in $ShortcutRows) {
-        Write-Host ('  {0} | {1} | {2} | {3}' -f $row.Values[0], $row.Values[1], $row.Values[2], $row.Values[3])
+        Write-Host ('  {0} | {1} | {2} | {3}' -f $row[0], $row[1], $row[2], $row[3])
     }
 
     Write-Host '--- Directory table (Directory / Parent / DefaultDir) ---'
     foreach ($row in $DirectoryRows) {
-        Write-Host ('  {0} | {1} | {2}' -f $row.Values[0], $row.Values[1], $row.Values[2])
+        Write-Host ('  {0} | {1} | {2}' -f $row[0], $row[1], $row[2])
     }
 
     Write-Host '--- File table (exe rows) ---'
     $seenExe = $false
     foreach ($row in $FileRows) {
-        $fileName = Get-LongName ([string]($row.Values[1]))
+        $fileName = Get-LongName ([string]($row[1]))
         if ($fileName -match '(?i)py-clash-bot') {
-            Write-Host ('  {0} | {1}' -f $row.Values[0], $row.Values[1])
+            Write-Host ('  {0} | {1}' -f $row[0], $row[1])
             $seenExe = $true
         }
     }
@@ -249,20 +261,26 @@ try {
 
     $database = Open-MsiDatabase -Path $msiPath
 
-    $propertyRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Property`, `Value` FROM `Property`' -ColumnCount 2)
-    $customActionRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Action`, `Source`, `Target` FROM `CustomAction`' -ColumnCount 3)
-    $shortcutRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Shortcut`, `Directory_`, `Name`, `Target` FROM `Shortcut`' -ColumnCount 4)
-    $directoryRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' -ColumnCount 3)
-    $fileRows = @(Get-MsiRows -Database $database -Sql 'SELECT `File`, `FileName` FROM `File`' -ColumnCount 2)
+    $propertyRows = New-Object System.Collections.Generic.List[object]
+    $customActionRows = New-Object System.Collections.Generic.List[object]
+    $shortcutRows = New-Object System.Collections.Generic.List[object]
+    $directoryRows = New-Object System.Collections.Generic.List[object]
+    $fileRows = New-Object System.Collections.Generic.List[object]
+
+    Add-MsiRows -Database $database -Sql 'SELECT `Property`, `Value` FROM `Property`' -ColumnCount 2 -Rows $propertyRows
+    Add-MsiRows -Database $database -Sql 'SELECT `Action`, `Source`, `Target` FROM `CustomAction`' -ColumnCount 3 -Rows $customActionRows
+    Add-MsiRows -Database $database -Sql 'SELECT `Shortcut`, `Directory_`, `Name`, `Target` FROM `Shortcut`' -ColumnCount 4 -Rows $shortcutRows
+    Add-MsiRows -Database $database -Sql 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' -ColumnCount 3 -Rows $directoryRows
+    Add-MsiRows -Database $database -Sql 'SELECT `File`, `FileName` FROM `File`' -ColumnCount 2 -Rows $fileRows
 
     $properties = @{}
     foreach ($row in $propertyRows) {
-        $properties[[string]($row.Values[0])] = [string]($row.Values[1])
+        $properties[[string]($row[0])] = [string]($row[1])
     }
 
     $directoryParents = @{}
     foreach ($row in $directoryRows) {
-        $directoryParents[[string]($row.Values[0])] = [string]($row.Values[1])
+        $directoryParents[[string]($row[0])] = [string]($row[1])
     }
 
     # --- Metadata ---------------------------------------------------------
@@ -298,11 +316,11 @@ try {
 
     # --- Install target ---------------------------------------------------
     $targetAction = $customActionRows |
-        Where-Object { [string]($_.Values[0]) -eq 'A_SET_TARGET_DIR' } |
+        Where-Object { [string]($_[0]) -eq 'A_SET_TARGET_DIR' } |
         Select-Object -First 1
     $targetDir = ''
     if ($null -ne $targetAction) {
-        $targetDir = [string]($targetAction.Values[2])
+        $targetDir = [string]($targetAction[2])
     } else {
         $targetDir = '<missing A_SET_TARGET_DIR>'
     }
@@ -316,12 +334,12 @@ try {
     $stableShortcuts = New-Object System.Collections.Generic.List[object]
     $versionedShortcuts = New-Object System.Collections.Generic.List[object]
     foreach ($row in $shortcutRows) {
-        $name = Get-LongName ([string]($row.Values[2]))
-        $directoryId = [string]($row.Values[1])
+        $name = Get-LongName ([string]($row[2]))
+        $directoryId = [string]($row[1])
         if ($name -eq $StableShortcutName) {
-            $stableShortcuts.Add([pscustomobject]@{ Name = $name; Directory = $directoryId })
+            $stableShortcuts.Add(@{ Name = $name; Directory = $directoryId })
         } elseif ($name -like "$StableShortcutName *") {
-            $versionedShortcuts.Add([pscustomobject]@{ Name = $name; Directory = $directoryId })
+            $versionedShortcuts.Add(@{ Name = $name; Directory = $directoryId })
         }
     }
 
@@ -356,7 +374,7 @@ try {
 
     # --- Payload ----------------------------------------------------------
     $exeFiles = @($fileRows | Where-Object {
-        (Get-LongName ([string]($_.Values[1]))) -ieq $ExeName
+        (Get-LongName ([string]($_[1]))) -ieq $ExeName
     })
     $exeActual = if ($exeFiles.Count -gt 0) { $ExeName } else { '<none>' }
     Test-Check -Name "File table contains $ExeName" -Ok ($exeFiles.Count -ge 1) `
