@@ -8,7 +8,6 @@ sys.path.insert(0, str(ROOT_DIR))
 
 PROJECT_NAME = "py-clash-bot"
 AUTHOR = "Matthew Miglio, Martin Miglio"
-AUTHOR_EMAIL = "matthew@pyclashbot.app"
 URL = "https://pyclashbot.app"
 DESCRIPTION = "Automated Clash Royale"
 KEYWORDS = "clash of clans bot"
@@ -132,8 +131,9 @@ exe = Executable(
 setup(
     name=PROJECT_NAME,
     description=DESCRIPTION,
+    # author fixes the MSI Manufacturer field (it was "UNKNOWN" without it);
+    # contact/author-email metadata comes from pyproject.toml.
     author=AUTHOR,
-    author_email=AUTHOR_EMAIL,
     url=URL,
     executables=[exe],
     options={
