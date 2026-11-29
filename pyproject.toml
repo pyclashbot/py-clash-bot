@@ -32,6 +32,11 @@ dependencies = [
 headless = [
     "emuctl @ git+https://github.com/pyclashbot/emuctl@4352465f1302ac2ec2a63f5e11bd61c304d2c474",
 ]
+# Optional CNP transport for RemotePlaySource. The bot runs without it; remote
+# play raises a clear error until this extra is installed.
+remote = [
+    "clash-net-lib[client] @ git+https://github.com/pyclashbot/clash-net-lib@7f04c93c619de6c845d3565c6397bf6bdb4beb7b",
+]
 
 [tool.setuptools.packages.find]
 include = ["pyclashbot*"]
@@ -80,6 +85,7 @@ select = [
     "N",
     "RUF",
     "TCH",
+    "ANN401",
 ]
 
 ignore = [
@@ -105,6 +111,12 @@ ignore = [
     "E501",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Baseline: pre-existing Any usage; new modules must not use Any
+"pyclashbot/emulators/emuctl.py" = ["ANN401"]
+"pyclashbot/interface/__init__.py" = ["ANN401"]
+"pyclashbot/utils/caching.py" = ["ANN401"]
+
 [tool.ruff]
 line-length = 120
 
@@ -114,7 +126,7 @@ python-version = "3.12"
 [tool.ty.analysis]
 # Build-time deps used by scripts/ live in the `build` dependency group
 # (platform-gated), which isn't installed in the default dev venv.
-allowed-unresolved-imports = ["cx_Freeze", "PyInstaller.**", "requests", "emuctl"]
+allowed-unresolved-imports = ["cx_Freeze", "PyInstaller.**", "requests", "emuctl", "clashnet.**", "websockets.**"]
 
 # ttkbootstrap >=1.18 ships stubs covering bootstyle= on its widgets, but calls
 # through tkinter base types (e.g. Misc.configure(foreground=...)) still hit
