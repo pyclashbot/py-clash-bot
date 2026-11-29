@@ -84,7 +84,8 @@ function Open-MsiDatabase {
 function Get-MsiRows {
     param(
         $Database,
-        [string]$Sql
+        [string]$Sql,
+        [int]$ColumnCount
     )
 
     $rows = New-Object System.Collections.Generic.List[object]
@@ -98,12 +99,12 @@ function Get-MsiRows {
     try {
         $view.Execute()
         while ($null -ne ($record = $view.Fetch())) {
-            $fieldCount = [int]$record.FieldCount
-            if ($fieldCount -lt 1) {
-                throw "MSI record for [$Sql] reported $fieldCount columns; the verifier cannot read this table."
-            }
-            $values = [object[]]::new($fieldCount)
-            for ($index = 1; $index -le $fieldCount; $index++) {
+            # Do not ask the record for FieldCount: through PowerShell's COM
+            # adapter it reports 0 for a perfectly good record. Every query in
+            # this script names its columns explicitly, so the caller passes
+            # the count and we read the fields by position.
+            $values = [object[]]::new($ColumnCount)
+            for ($index = 1; $index -le $ColumnCount; $index++) {
                 $values[$index - 1] = [string]$record.StringData($index)
             }
             $rows.Add([pscustomobject]@{ Values = $values })
@@ -248,11 +249,11 @@ try {
 
     $database = Open-MsiDatabase -Path $msiPath
 
-    $propertyRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Property`, `Value` FROM `Property`')
-    $customActionRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Action`, `Source`, `Target` FROM `CustomAction`')
-    $shortcutRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Shortcut`, `Directory_`, `Name`, `Target` FROM `Shortcut`')
-    $directoryRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`')
-    $fileRows = @(Get-MsiRows -Database $database -Sql 'SELECT `File`, `FileName` FROM `File`')
+    $propertyRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Property`, `Value` FROM `Property`' -ColumnCount 2)
+    $customActionRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Action`, `Source`, `Target` FROM `CustomAction`' -ColumnCount 3)
+    $shortcutRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Shortcut`, `Directory_`, `Name`, `Target` FROM `Shortcut`' -ColumnCount 4)
+    $directoryRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' -ColumnCount 3)
+    $fileRows = @(Get-MsiRows -Database $database -Sql 'SELECT `File`, `FileName` FROM `File`' -ColumnCount 2)
 
     $properties = @{}
     foreach ($row in $propertyRows) {
