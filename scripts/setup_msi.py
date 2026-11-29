@@ -85,10 +85,16 @@ bdist_msi_options = {
             ("ProgramMenuFolder", "TARGETDIR", "."),
             ("ProgramMenuDir", "ProgramMenuFolder", "PY-CLA~1|py-clash-bot"),
         ],
-        # Add/Remove Programs shows an empty "install location" without this;
-        # the formatted value resolves to the per-user folder set above.
-        "Property": [
-            ("ARPINSTALLLOCATION", "[TARGETDIR]"),
+        # A static Property row is copied verbatim into the ARP "Install
+        # location" field (the Windows rig showed "[TARGETDIR]" literally), so
+        # set ARPINSTALLLOCATION with a type 51 custom action instead: it
+        # formats TARGETDIR at install time, after A_SET_TARGET_DIR (401) has
+        # chosen the per-user folder and long before RegisterProduct (6100).
+        "CustomAction": [
+            ("A_SET_ARP_LOCATION", 51, "ARPINSTALLLOCATION", "[TARGETDIR]"),
+        ],
+        "InstallExecuteSequence": [
+            ("A_SET_ARP_LOCATION", None, 1001),
         ],
         "Shortcut": [
             (

@@ -179,6 +179,7 @@ function Show-TableDump {
     param(
         $PropertyRows,
         $CustomActionRows,
+        $InstallExecuteRows,
         $ShortcutRows,
         $DirectoryRows,
         $FileRows
@@ -190,8 +191,13 @@ function Show-TableDump {
         Write-Host ('  {0} = {1}' -f $row[0], $row[1])
     }
 
-    Write-Host '--- CustomAction table (Action / Source / Target) ---'
+    Write-Host '--- CustomAction table (Action / Type / Source / Target) ---'
     foreach ($row in $CustomActionRows) {
+        Write-Host ('  {0} | {1} | {2} | {3}' -f $row[0], $row[1], $row[2], $row[3])
+    }
+
+    Write-Host '--- InstallExecuteSequence (Action / Condition / Sequence) ---'
+    foreach ($row in $InstallExecuteRows) {
         Write-Host ('  {0} | {1} | {2}' -f $row[0], $row[1], $row[2])
     }
 
@@ -252,12 +258,14 @@ try {
 
     $propertyRows = New-Object System.Collections.Generic.List[object]
     $customActionRows = New-Object System.Collections.Generic.List[object]
+    $installExecuteRows = New-Object System.Collections.Generic.List[object]
     $shortcutRows = New-Object System.Collections.Generic.List[object]
     $directoryRows = New-Object System.Collections.Generic.List[object]
     $fileRows = New-Object System.Collections.Generic.List[object]
 
     Add-MsiRows -Database $database -Sql 'SELECT `Property`, `Value` FROM `Property`' -ColumnCount 2 -Rows $propertyRows
-    Add-MsiRows -Database $database -Sql 'SELECT `Action`, `Source`, `Target` FROM `CustomAction`' -ColumnCount 3 -Rows $customActionRows
+    Add-MsiRows -Database $database -Sql 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`' -ColumnCount 4 -Rows $customActionRows
+    Add-MsiRows -Database $database -Sql 'SELECT `Action`, `Condition`, `Sequence` FROM `InstallExecuteSequence`' -ColumnCount 3 -Rows $installExecuteRows
     Add-MsiRows -Database $database -Sql 'SELECT `Shortcut`, `Directory_`, `Name`, `Target` FROM `Shortcut`' -ColumnCount 4 -Rows $shortcutRows
     Add-MsiRows -Database $database -Sql 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' -ColumnCount 3 -Rows $directoryRows
     Add-MsiRows -Database $database -Sql 'SELECT `File`, `FileName` FROM `File`' -ColumnCount 2 -Rows $fileRows
@@ -304,12 +312,43 @@ try {
         -Actual "'$arpIcon'" -Expected 'a non-empty icon id'
 
     # --- Add/Remove Programs install location -----------------------------
-    # Without ARPINSTALLLOCATION, Apps & Features shows a blank "install
-    # location" (seen on the Windows rig), so require the exact formatted
-    # value that resolves to the per-user target directory.
-    $arpInstallLocation = [string]($properties['ARPINSTALLLOCATION'])
-    Test-Check -Name 'ARPINSTALLLOCATION' -Ok ($arpInstallLocation -eq '[TARGETDIR]') `
-        -Actual "'$arpInstallLocation'" -Expected "'[TARGETDIR]'"
+    # A static Property row is copied verbatim ("[TARGETDIR]") into the ARP
+    # "Install location" field, so ARPINSTALLLOCATION must be set by a type 51
+    # custom action that formats TARGETDIR at install time, and that action has
+    # to run before RegisterProduct so the value lands in the registry.
+    $arpAction = $customActionRows |
+        Where-Object { [string]($_[0]) -eq 'A_SET_ARP_LOCATION' } |
+        Select-Object -First 1
+    $arpActionActual = if ($null -ne $arpAction) {
+        ('Type={0} Source={1} Target={2}' -f $arpAction[1], $arpAction[2], $arpAction[3])
+    } else { '<missing A_SET_ARP_LOCATION>' }
+    $arpActionOk = ($null -ne $arpAction) -and
+        ([string]($arpAction[1]) -eq '51') -and
+        ([string]($arpAction[2]) -eq 'ARPINSTALLLOCATION') -and
+        ([string]($arpAction[3]) -eq '[TARGETDIR]')
+    Test-Check -Name 'ARPINSTALLLOCATION custom action' -Ok $arpActionOk `
+        -Actual "'$arpActionActual'" -Expected "'Type=51 Source=ARPINSTALLLOCATION Target=[TARGETDIR]'"
+
+    $propertyArpLocation = [string]($properties['ARPINSTALLLOCATION'])
+    Test-Check -Name 'No unformatted ARPINSTALLLOCATION property row' -Ok ([string]::IsNullOrEmpty($propertyArpLocation)) `
+        -Actual "'$propertyArpLocation'" -Expected "'<none; set via A_SET_ARP_LOCATION>'"
+
+    # RegisterProduct (6100) is when the ARP values are published; the sequence
+    # row must exist and sort before it.
+    $arpSequenceRow = $installExecuteRows |
+        Where-Object { [string]($_[0]) -eq 'A_SET_ARP_LOCATION' } |
+        Select-Object -First 1
+    $arpSequence = ''
+    $arpSequenceOk = $false
+    if ($null -ne $arpSequenceRow) {
+        $arpSequence = [string]($arpSequenceRow[2])
+        $sequenceValue = 0
+        if ([int]::TryParse($arpSequence, [ref]$sequenceValue)) {
+            $arpSequenceOk = ($sequenceValue -gt 0) -and ($sequenceValue -lt 6100)
+        }
+    }
+    Test-Check -Name 'A_SET_ARP_LOCATION sequenced before RegisterProduct' -Ok $arpSequenceOk `
+        -Actual "'$arpSequence'" -Expected "'a sequence number between 1 and 6099'"
 
     # --- Install target ---------------------------------------------------
     $targetAction = $customActionRows |
@@ -317,7 +356,7 @@ try {
         Select-Object -First 1
     $targetDir = ''
     if ($null -ne $targetAction) {
-        $targetDir = [string]($targetAction[2])
+        $targetDir = [string]($targetAction[3])
     } else {
         $targetDir = '<missing A_SET_TARGET_DIR>'
     }
@@ -391,6 +430,7 @@ try {
     Show-TableDump `
         -PropertyRows $propertyRows `
         -CustomActionRows $customActionRows `
+        -InstallExecuteRows $installExecuteRows `
         -ShortcutRows $shortcutRows `
         -DirectoryRows $directoryRows `
         -FileRows $fileRows
