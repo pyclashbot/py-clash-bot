@@ -86,6 +86,47 @@ def test_remote_hello_frame_and_deploy_action():
     source.close()
 
 
+class _DelayedClient(FakeClient):
+    """Delivers queued messages only after a few empty drains."""
+
+    def __init__(self, *, after_drains: int) -> None:
+        super().__init__()
+        self.remaining = after_drains
+        self.drains = 0
+
+    def drain(self) -> list[Mapping[str, object]]:
+        self.drains += 1
+        if self.remaining > 0:
+            self.remaining -= 1
+            return []
+        return super().drain()
+
+
+def test_remote_waits_inside_step_for_matching_reply():
+    client = _DelayedClient(after_drains=3)
+    source = make_remote_source(client, reply_wait_s=0.2)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [play_message(1, {"type": "deploy", "slot": 0, "xy_px": [11, 22], "game_s": 1.0})]
+
+    action = source.step(frame(), 1, 1.0)
+
+    assert action is not None
+    assert action.seq == 1
+    assert client.drains == 4
+    source.close()
+
+
+def test_remote_reply_wait_zero_keeps_non_blocking_drain():
+    client = _DelayedClient(after_drains=1)
+    source = make_remote_source(client, reply_wait_s=0.0)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [play_message(1, {"type": "deploy", "slot": 0, "xy_px": [11, 22], "game_s": 1.0})]
+
+    assert source.step(frame(), 1, 1.0) is None
+    assert client.drains == 1
+    source.close()
+
+
 def test_remote_none_action():
     client = FakeClient()
     source = make_remote_source(client)
@@ -390,3 +431,28 @@ def test_remote_passes_auth_hello_metadata_and_model_version():
 def test_encode_frame_rejects_wrong_geometry():
     with pytest.raises(ValueError, match="419x633"):
         encode_frame_bgr(np.zeros((640, 480, 3), dtype=np.uint8))
+
+
+def _jpeg_component_sampling(data: bytes) -> list[int]:
+    index = 2
+    while index + 4 <= len(data):
+        if data[index] != 0xFF:
+            index += 1
+            continue
+        marker = data[index + 1]
+        if marker in {0xD8, 0xD9} or 0xD0 <= marker <= 0xD7:
+            index += 2
+            continue
+        length = int.from_bytes(data[index + 2 : index + 4], "big")
+        if marker in {0xC0, 0xC1, 0xC2}:
+            segment = data[index + 4 : index + 2 + length]
+            components = segment[5]
+            return [segment[7 + 3 * component] for component in range(components)]
+        index += 2 + length
+    raise AssertionError("no JPEG SOF marker found")
+
+
+def test_encode_frame_uses_full_444_chroma_subsampling():
+    data = encode_frame_bgr(frame())
+
+    assert _jpeg_component_sampling(data) == [0x11, 0x11, 0x11]
