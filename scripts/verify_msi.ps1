@@ -68,14 +68,19 @@ function Open-MsiDatabase {
     # Keep the installer object alive in script scope; the database COM object
     # borrows its session.
     $script:Installer = New-Object -ComObject WindowsInstaller.Installer
-    return $script:Installer.GetType().InvokeMember(
-        'OpenDatabase', 'InvokeMethod', $null, $script:Installer, @($Path, 0)
-    )
+    return $script:Installer.OpenDatabase($Path, 0)
 }
 
 # Query an MSI table and return a list of objects with a .Values array (one
 # string per column).  Missing/unreadable tables produce a warning and no rows
 # so the individual checks fail with a useful message instead of crashing.
+#
+# Use PowerShell's native late-bound COM member access rather than
+# .GetType().InvokeMember(...): the Installer object is an IDispatch COM
+# object, and reflection over its System.__ComObject wrapper does not reliably
+# dispatch parameterised properties such as Record.StringData(index) or
+# Record.FieldCount.  Native binding is also what the Windows Installer
+# automation samples use.
 function Get-MsiRows {
     param(
         $Database,
@@ -84,34 +89,27 @@ function Get-MsiRows {
 
     $rows = New-Object System.Collections.Generic.List[object]
     try {
-        $view = $Database.GetType().InvokeMember(
-            'OpenView', 'InvokeMethod', $null, $Database, @($Sql)
-        )
+        $view = $Database.OpenView($Sql)
     } catch {
         Write-Host "WARN  could not open MSI table for query [$Sql]: $($_.Exception.Message)" -ForegroundColor Yellow
         return $rows
     }
 
     try {
-        $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, @())
-        while ($true) {
-            $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, @())
-            if ($null -eq $record) {
-                break
+        $view.Execute()
+        while ($null -ne ($record = $view.Fetch())) {
+            $fieldCount = [int]$record.FieldCount
+            if ($fieldCount -lt 1) {
+                throw "MSI record for [$Sql] reported $fieldCount columns; the verifier cannot read this table."
             }
-            $fieldCount = [int]$record.GetType().InvokeMember(
-                'FieldCount', 'GetProperty', $null, $record, $null
-            )
             $values = [object[]]::new($fieldCount)
             for ($index = 1; $index -le $fieldCount; $index++) {
-                $values[$index - 1] = $record.GetType().InvokeMember(
-                    'StringData', 'GetProperty', $null, $record, @($index)
-                )
+                $values[$index - 1] = [string]$record.StringData($index)
             }
             $rows.Add([pscustomobject]@{ Values = $values })
         }
     } finally {
-        $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, @())
+        $view.Close()
     }
 
     return $rows
