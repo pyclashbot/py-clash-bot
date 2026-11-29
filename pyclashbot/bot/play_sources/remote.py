@@ -378,11 +378,7 @@ class RemotePlaySource:
                 want=self.want,
                 consent_training=self.consent_training,
             )
-            messages = [
-                message
-                for raw in self._client.drain()
-                if (message := _parse_message(raw)) is not None
-            ]
+            messages = [message for raw in self._client.drain() if (message := _parse_message(raw)) is not None]
             # Actions for the frame just sent (or the previous one) are still
             # fresh; anything older than the last completed frame is stale.
             action = self._select_action(
