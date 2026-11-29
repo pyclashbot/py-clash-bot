@@ -34,7 +34,7 @@ An open-source automation tool for Clash Royale on Windows and macOS. Uses Andro
 
 The installer is per-user: it installs under `%LocalAppData%\Programs\py-clash-bot` and is designed not to ask for administrator rights. It adds a **py-clash-bot** shortcut to your desktop and Start Menu and starts the app when it finishes.
 
-The app itself still asks for administrator rights on launch, because it needs them to control the emulator. That prompt is expected — choose **Yes**.
+When the app starts, Windows will ask for administrator rights. Choose **Yes** — the app needs them to control the emulator.
 
 This build isn't code-signed yet, so Windows may show a SmartScreen warning; see [docs/windows-installer.md](docs/windows-installer.md) for the standard workaround and other installer troubleshooting.
 

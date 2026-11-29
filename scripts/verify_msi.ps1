@@ -1,25 +1,14 @@
 <#
 .SYNOPSIS
-    Verify the py-clash-bot MSI installer contract.
+    Verify the py-clash-bot MSI installer contract (metadata, per-user install
+    target, stable Desktop + Start Menu shortcuts, py-clash-bot.exe payload).
 
 .DESCRIPTION
-    Reads the built MSI through the Windows Installer COM automation object and
-    asserts the installer layout the project promises:
-
-      * ProductName / ProductVersion / Manufacturer metadata
-      * per-user installation (MSIINSTALLPERUSER=1, ALLUSERS=2)
-      * ARPPRODUCTICON is registered
-      * the install target is [LocalAppDataFolder]\Programs\py-clash-bot
-      * stable "py-clash-bot" shortcuts on the Desktop and in the Start Menu
-      * the py-clash-bot.exe payload is present in the File table
-
-    There is no Windows test box in the development loop, so CI runs this on
-    every PR that builds the MSI.  Using the COM automation object (rather than
-    Python's stdlib msilib) is deliberate: uv-managed python-build-standalone
-    builds mark _msi as ignore_missing, so msilib cannot be assumed to exist.
-
-    On failure the relevant MSI tables are dumped so the workflow log explains
-    what the installer actually contains.
+    Runs in CI on windows-latest after the MSI build and dumps the relevant MSI
+    tables on failure. The Windows Installer COM object is used instead of
+    Python's msilib because uv's Windows Python marks _msi as ignore_missing.
+    Using native COM member access (not reflection) and explicit column counts
+    is deliberate -- both regressed on the Windows runner otherwise.
 
 .PARAMETER DistDir
     Directory to search for exactly one pyclashbot*.msi (default ./dist).

@@ -1,24 +1,5 @@
-"""Verify the py-clash-bot MSI installer contract.
-
-The authoritative checks live in ``scripts/verify_msi.ps1`` and run in CI on
-``windows-latest`` after the MSI build. They use the built-in Windows Installer
-COM automation object rather than Python's stdlib ``msilib``, because the
-uv-managed python-build-standalone Windows interpreter marks ``_msi`` as
-``ignore_missing`` and therefore cannot be assumed to provide ``msilib``.
-
-This module is a thin cross-platform wrapper with the same CLI surface
-(``--dist-dir``, ``--version``, ``--msi``):
-
-* On Windows it locates PowerShell (``pwsh``, falling back to
-  ``powershell.exe``) and forwards to the ``.ps1`` verifier, propagating its
-  exit code.
-* Everywhere else it prints a clear "skipped" message and exits 0, so local
-  Linux/macOS runs and ``--help`` do not fail.
-
-There is no Windows test box in the local development loop, so the CI MSI
-build is the only place this contract is exercised. Keep this wrapper and the
-PowerShell verifier in sync.
-"""
+"""Cross-platform shim for scripts/verify_msi.ps1, which does the real checks via the
+Windows Installer COM object (Python's msilib is unavailable in uv's Windows Python)."""
 
 from __future__ import annotations
 

@@ -88,21 +88,3 @@ Windows Installer uses these codes when it can't run its own helper process
 
 If it still fails, reboot and run the installer again before installing anything
 else.
-
-## Collecting diagnostics for a support request
-
-The quickest option is in the app:
-
-1. Open the **Misc** tab.
-2. In the **Data** section, click **Copy diagnostics**.
-3. Paste the copied text into your message on
-   [Discord](https://pyclashbot.app/discord/invite) or the
-   [issue tracker](https://github.com/pyclashbot/py-clash-bot/issues).
-
-The report includes the app version, OS, install and data paths, your selected
-emulator/settings, and the last 80 lines of the current log. It contains no
-account credentials.
-
-If you can't launch the app, zip the `%APPDATA%\py-clash-bot\logs` folder and
-attach it instead. Also mention the `.msi` filename (it includes the version)
-and what you saw on screen.
