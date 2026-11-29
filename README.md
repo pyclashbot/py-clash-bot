@@ -30,7 +30,13 @@ An open-source automation tool for Clash Royale on Windows and macOS. Uses Andro
 
 ### 1. Install py-clash-bot
 
-**Windows:** Download the installer from [releases](https://github.com/pyclashbot/py-clash-bot/releases) and run it.
+**Windows:** [Download for Windows](https://github.com/pyclashbot/py-clash-bot/releases/latest) and double-click the downloaded `.msi`.
+
+The installer is per-user: it installs under `%LocalAppData%\Programs\py-clash-bot` and is designed not to ask for administrator rights. It adds a **py-clash-bot** shortcut to your desktop and Start Menu and starts the app when it finishes.
+
+The app itself still asks for administrator rights on launch, because it needs them to control the emulator. That prompt is expected — choose **Yes**.
+
+This build isn't code-signed yet, so Windows may show a SmartScreen warning; see [docs/windows-installer.md](docs/windows-installer.md) for the standard workaround and other installer troubleshooting.
 
 **macOS:** Download the DMG from [releases](https://github.com/pyclashbot/py-clash-bot/releases), drag to Applications. On first launch, go to **System Settings > Privacy & Security** and click "Allow" for py-clash-bot.
 
@@ -61,6 +67,12 @@ Choose one:
 7. Enable the jobs you want on the **Jobs** tab, then click **Start** again to begin automation
 
 Default settings work for most users. Only enable "Show advanced settings" to change render mode if troubleshooting.
+
+### Where are my settings?
+
+On Windows, settings, logs, and recordings live in `%APPDATA%\py-clash-bot` — outside the install folder — so upgrading or moving the app keeps them.
+
+If you upgraded from an older release, you may see two copies in Add/Remove Programs; uninstall the old one (it was under `C:\Program Files\py-clash-bot` or `C:\Program Files (x86)\py-clash-bot`). See [docs/windows-installer.md](docs/windows-installer.md) for details and troubleshooting.
 
 ### Headless Linux
 

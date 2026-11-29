@@ -1,0 +1,388 @@
+<#
+.SYNOPSIS
+    Verify the py-clash-bot MSI installer contract.
+
+.DESCRIPTION
+    Reads the built MSI through the Windows Installer COM automation object and
+    asserts the installer layout the project promises:
+
+      * ProductName / ProductVersion / Manufacturer metadata
+      * per-user installation (MSIINSTALLPERUSER=1, ALLUSERS=2)
+      * ARPPRODUCTICON is registered
+      * the install target is [LocalAppDataFolder]\Programs\py-clash-bot
+      * stable "py-clash-bot" shortcuts on the Desktop and in the Start Menu
+      * the py-clash-bot.exe payload is present in the File table
+
+    There is no Windows test box in the development loop, so CI runs this on
+    every PR that builds the MSI.  Using the COM automation object (rather than
+    Python's stdlib msilib) is deliberate: uv-managed python-build-standalone
+    builds mark _msi as ignore_missing, so msilib cannot be assumed to exist.
+
+    On failure the relevant MSI tables are dumped so the workflow log explains
+    what the installer actually contains.
+
+.PARAMETER DistDir
+    Directory to search for exactly one pyclashbot*.msi (default ./dist).
+
+.PARAMETER Version
+    Expected release version; a leading "v" and an rc/beta suffix are ignored
+    (v3.3.2rc6 -> 3.3.2).
+
+.PARAMETER Msi
+    Verify this MSI directly instead of searching DistDir.
+#>
+[CmdletBinding()]
+param(
+    [string]$DistDir = './dist',
+    [string]$Version = '0.0.0',
+    [string]$Msi = ''
+)
+
+$ErrorActionPreference = 'Stop'
+
+$ProductName = 'py-clash-bot'
+$ExeName = 'py-clash-bot.exe'
+$StableShortcutName = 'py-clash-bot'
+$ExpectedTargetDir = '[LocalAppDataFolder]\Programs\py-clash-bot'
+
+$script:Failures = New-Object System.Collections.Generic.List[string]
+$script:Installer = $null
+
+function Normalize-Version {
+    param([string]$Raw)
+    $value = $Raw.Trim()
+    if ($value.StartsWith('v') -or $value.StartsWith('V')) {
+        $value = $value.Substring(1)
+    }
+    # ProductVersion is strictly numeric; cx_Freeze strips pre-release suffixes.
+    $match = [regex]::Match($value, '^\d+(\.\d+)*')
+    if ($match.Success) {
+        return $match.Value
+    }
+    return $value
+}
+
+function Open-MsiDatabase {
+    param([string]$Path)
+
+    # Keep the installer object alive in script scope; the database COM object
+    # borrows its session.
+    $script:Installer = New-Object -ComObject WindowsInstaller.Installer
+    return $script:Installer.GetType().InvokeMember(
+        'OpenDatabase', 'InvokeMethod', $null, $script:Installer, @($Path, 0)
+    )
+}
+
+# Query an MSI table and return a list of objects with a .Values array (one
+# string per column).  Missing/unreadable tables produce a warning and no rows
+# so the individual checks fail with a useful message instead of crashing.
+function Get-MsiRows {
+    param(
+        $Database,
+        [string]$Sql
+    )
+
+    $rows = New-Object System.Collections.Generic.List[object]
+    try {
+        $view = $Database.GetType().InvokeMember(
+            'OpenView', 'InvokeMethod', $null, $Database, @($Sql)
+        )
+    } catch {
+        Write-Host "WARN  could not open MSI table for query [$Sql]: $($_.Exception.Message)" -ForegroundColor Yellow
+        return $rows
+    }
+
+    try {
+        $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+        while ($true) {
+            $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+            if ($null -eq $record) {
+                break
+            }
+            $fieldCount = [int]$record.GetType().InvokeMember(
+                'FieldCount', 'GetProperty', $null, $record, $null
+            )
+            $values = [object[]]::new($fieldCount)
+            for ($index = 1; $index -le $fieldCount; $index++) {
+                $values[$index - 1] = $record.GetType().InvokeMember(
+                    'StringData', 'GetProperty', $null, $record, @($index)
+                )
+            }
+            $rows.Add([pscustomobject]@{ Values = $values })
+        }
+    } finally {
+        $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
+    }
+
+    return $rows
+}
+
+function Get-LongName {
+    # MSI formatted name columns may be "short~1|long name".
+    param([string]$Name)
+    $parts = $Name.Split('|')
+    return $parts[-1].Trim()
+}
+
+function Get-ShortcutScope {
+    param(
+        [string]$DirectoryId,
+        [hashtable]$DirectoryParents
+    )
+
+    $current = $DirectoryId
+    $seen = @{}
+    $chain = New-Object System.Collections.Generic.List[string]
+    while ($current -and -not $seen.ContainsKey($current) -and $chain.Count -lt 64) {
+        $chain.Add($current)
+        $seen[$current] = $true
+        if ($DirectoryParents.ContainsKey($current)) {
+            $current = [string]($DirectoryParents[$current])
+        } else {
+            break
+        }
+    }
+
+    if ($chain -contains 'DesktopFolder' -or $chain -contains 'CommonDesktopFolder') {
+        return 'desktop'
+    }
+    if ($chain -contains 'ProgramMenuFolder') {
+        return 'start-menu'
+    }
+    # Fallback for installs that only expose the logical directory name.
+    if ($DirectoryId -match '(?i)desktop') {
+        return 'desktop'
+    }
+    if ($DirectoryId -match '(?i)programmenu') {
+        return 'start-menu'
+    }
+    return 'other'
+}
+
+function Test-Check {
+    param(
+        [string]$Name,
+        [bool]$Ok,
+        [string]$Actual,
+        [string]$Expected
+    )
+
+    if ($Ok) {
+        Write-Host ("  PASS  {0} = {1}" -f $Name, $Actual) -ForegroundColor Green
+    } else {
+        Write-Host ("  FAIL  {0} = {1} (expected {2})" -f $Name, $Actual, $Expected) -ForegroundColor Red
+        $script:Failures.Add(('{0}: got {1}, expected {2}' -f $Name, $Actual, $Expected))
+    }
+}
+
+function Show-TableDump {
+    param(
+        $PropertyRows,
+        $CustomActionRows,
+        $ShortcutRows,
+        $DirectoryRows,
+        $FileRows
+    )
+
+    Write-Host ''
+    Write-Host '--- Property table ---'
+    foreach ($row in $PropertyRows) {
+        Write-Host ('  {0} = {1}' -f $row.Values[0], $row.Values[1])
+    }
+
+    Write-Host '--- CustomAction table (Action / Source / Target) ---'
+    foreach ($row in $CustomActionRows) {
+        Write-Host ('  {0} | {1} | {2}' -f $row.Values[0], $row.Values[1], $row.Values[2])
+    }
+
+    Write-Host '--- Shortcut table (Shortcut / Directory_ / Name / Target) ---'
+    foreach ($row in $ShortcutRows) {
+        Write-Host ('  {0} | {1} | {2} | {3}' -f $row.Values[0], $row.Values[1], $row.Values[2], $row.Values[3])
+    }
+
+    Write-Host '--- Directory table (Directory / Parent / DefaultDir) ---'
+    foreach ($row in $DirectoryRows) {
+        Write-Host ('  {0} | {1} | {2}' -f $row.Values[0], $row.Values[1], $row.Values[2])
+    }
+
+    Write-Host '--- File table (exe rows) ---'
+    $seenExe = $false
+    foreach ($row in $FileRows) {
+        $fileName = Get-LongName ([string]($row.Values[1]))
+        if ($fileName -match '(?i)py-clash-bot') {
+            Write-Host ('  {0} | {1}' -f $row.Values[0], $row.Values[1])
+            $seenExe = $true
+        }
+    }
+    if (-not $seenExe) {
+        Write-Host '  (no py-clash-bot file rows)'
+    }
+}
+
+try {
+    if ($Msi) {
+        if (-not (Test-Path -LiteralPath $Msi -PathType Leaf)) {
+            Write-Host "ERROR: MSI not found: $Msi" -ForegroundColor Red
+            exit 1
+        }
+        $msiPath = (Resolve-Path -LiteralPath $Msi).Path
+    } else {
+        if (-not (Test-Path -LiteralPath $DistDir -PathType Container)) {
+            Write-Host "ERROR: dist directory not found: $DistDir" -ForegroundColor Red
+            exit 1
+        }
+        $candidates = @(Get-ChildItem -LiteralPath $DistDir -Filter 'pyclashbot*.msi' -File)
+        if ($candidates.Count -ne 1) {
+            Write-Host "ERROR: expected exactly one pyclashbot*.msi in ${DistDir}, found $($candidates.Count):" -ForegroundColor Red
+            foreach ($candidate in $candidates) {
+                Write-Host "  $($candidate.FullName)"
+            }
+            exit 1
+        }
+        $msiPath = $candidates[0].FullName
+    }
+
+    $expectedVersion = Normalize-Version $Version
+
+    Write-Host "MSI: $msiPath"
+    Write-Host "Expected version: $expectedVersion"
+    Write-Host ''
+
+    $database = Open-MsiDatabase -Path $msiPath
+
+    $propertyRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Property`, `Value` FROM `Property`')
+    $customActionRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Action`, `Source`, `Target` FROM `CustomAction`')
+    $shortcutRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Shortcut`, `Directory_`, `Name`, `Target` FROM `Shortcut`')
+    $directoryRows = @(Get-MsiRows -Database $database -Sql 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`')
+    $fileRows = @(Get-MsiRows -Database $database -Sql 'SELECT `File`, `FileName` FROM `File`')
+
+    $properties = @{}
+    foreach ($row in $propertyRows) {
+        $properties[[string]($row.Values[0])] = [string]($row.Values[1])
+    }
+
+    $directoryParents = @{}
+    foreach ($row in $directoryRows) {
+        $directoryParents[[string]($row.Values[0])] = [string]($row.Values[1])
+    }
+
+    # --- Metadata ---------------------------------------------------------
+    $productName = [string]($properties['ProductName'])
+    Test-Check -Name 'ProductName' -Ok ($productName -eq $ProductName) `
+        -Actual "'$productName'" -Expected "'$ProductName'"
+
+    $productVersion = [string]($properties['ProductVersion'])
+    $productVersionOk = ($productVersion -eq $expectedVersion) -or
+        ((Normalize-Version $productVersion) -eq $expectedVersion)
+    Test-Check -Name 'ProductVersion' -Ok $productVersionOk `
+        -Actual "'$productVersion'" -Expected "'$expectedVersion'"
+
+    $manufacturer = [string]($properties['Manufacturer'])
+    $manufacturerOk = (-not [string]::IsNullOrWhiteSpace($manufacturer)) -and
+        ($manufacturer.Trim().ToUpperInvariant() -ne 'UNKNOWN')
+    Test-Check -Name 'Manufacturer' -Ok $manufacturerOk `
+        -Actual "'$manufacturer'" -Expected 'a real manufacturer name'
+
+    # --- Per-user install properties -------------------------------------
+    $installPerUser = [string]($properties['MSIINSTALLPERUSER'])
+    Test-Check -Name 'MSIINSTALLPERUSER' -Ok ($installPerUser -eq '1') `
+        -Actual "'$installPerUser'" -Expected "'1'"
+
+    $allUsers = [string]($properties['ALLUSERS'])
+    Test-Check -Name 'ALLUSERS' -Ok ($allUsers -eq '2') `
+        -Actual "'$allUsers'" -Expected "'2' (per-user via MSIINSTALLPERUSER)"
+
+    # --- Add/Remove Programs icon ----------------------------------------
+    $arpIcon = [string]($properties['ARPPRODUCTICON'])
+    Test-Check -Name 'ARPPRODUCTICON' -Ok (-not [string]::IsNullOrWhiteSpace($arpIcon)) `
+        -Actual "'$arpIcon'" -Expected 'a non-empty icon id'
+
+    # --- Install target ---------------------------------------------------
+    $targetAction = $customActionRows |
+        Where-Object { [string]($_.Values[0]) -eq 'A_SET_TARGET_DIR' } |
+        Select-Object -First 1
+    $targetDir = ''
+    if ($null -ne $targetAction) {
+        $targetDir = [string]($targetAction.Values[2])
+    } else {
+        $targetDir = '<missing A_SET_TARGET_DIR>'
+    }
+    $targetOk = ($targetDir -match '(?i)localappdatafolder') -and
+        ($targetDir -match '(?i)programs') -and
+        ($targetDir -match '(?i)py-clash-bot')
+    Test-Check -Name 'Install target (A_SET_TARGET_DIR)' -Ok $targetOk `
+        -Actual "'$targetDir'" -Expected "'$ExpectedTargetDir'"
+
+    # --- Shortcuts --------------------------------------------------------
+    $stableShortcuts = New-Object System.Collections.Generic.List[object]
+    $versionedShortcuts = New-Object System.Collections.Generic.List[object]
+    foreach ($row in $shortcutRows) {
+        $name = Get-LongName ([string]($row.Values[2]))
+        $directoryId = [string]($row.Values[1])
+        if ($name -eq $StableShortcutName) {
+            $stableShortcuts.Add([pscustomobject]@{ Name = $name; Directory = $directoryId })
+        } elseif ($name -like "$StableShortcutName *") {
+            $versionedShortcuts.Add([pscustomobject]@{ Name = $name; Directory = $directoryId })
+        }
+    }
+
+    $desktopShortcuts = @($stableShortcuts | Where-Object {
+        (Get-ShortcutScope -DirectoryId $_.Directory -DirectoryParents $directoryParents) -eq 'desktop'
+    })
+    $startMenuShortcuts = @($stableShortcuts | Where-Object {
+        (Get-ShortcutScope -DirectoryId $_.Directory -DirectoryParents $directoryParents) -eq 'start-menu'
+    })
+
+    $desktopActual = if ($desktopShortcuts.Count -gt 0) {
+        ($desktopShortcuts | ForEach-Object { "$($_.Name) @ $($_.Directory)" }) -join '; '
+    } else { '<none>' }
+    Test-Check -Name 'Desktop shortcut named py-clash-bot' -Ok ($desktopShortcuts.Count -ge 1) `
+        -Actual "'$desktopActual'" -Expected "'py-clash-bot' in DesktopFolder"
+
+    $startMenuActual = if ($startMenuShortcuts.Count -gt 0) {
+        ($startMenuShortcuts | ForEach-Object { "$($_.Name) @ $($_.Directory)" }) -join '; '
+    } else { '<none>' }
+    Test-Check -Name 'Start Menu shortcut named py-clash-bot' -Ok ($startMenuShortcuts.Count -ge 1) `
+        -Actual "'$startMenuActual'" -Expected "'py-clash-bot' under ProgramMenuFolder"
+
+    $versionedActual = if ($versionedShortcuts.Count -gt 0) {
+        ($versionedShortcuts | ForEach-Object { "$($_.Name) @ $($_.Directory)" }) -join '; '
+    } else { '<none>' }
+    Test-Check -Name 'No version-suffixed shortcut names' -Ok ($versionedShortcuts.Count -eq 0) `
+        -Actual "'$versionedActual'" -Expected "'<none>'"
+
+    $stableTotal = $stableShortcuts.Count
+    Test-Check -Name 'Stable py-clash-bot shortcut count' -Ok ($stableTotal -ge 2) `
+        -Actual "'$stableTotal'" -Expected "'at least 2 (Desktop + Start Menu)'"
+
+    # --- Payload ----------------------------------------------------------
+    $exeFiles = @($fileRows | Where-Object {
+        (Get-LongName ([string]($_.Values[1]))) -ieq $ExeName
+    })
+    $exeActual = if ($exeFiles.Count -gt 0) { $ExeName } else { '<none>' }
+    Test-Check -Name "File table contains $ExeName" -Ok ($exeFiles.Count -ge 1) `
+        -Actual "'$exeActual'" -Expected "'$ExeName'"
+
+    # --- Result -----------------------------------------------------------
+    Write-Host ''
+    if ($script:Failures.Count -eq 0) {
+        Write-Host "PASS: $msiPath satisfies the py-clash-bot installer contract." -ForegroundColor Green
+        exit 0
+    }
+
+    Write-Host "FAIL: $($script:Failures.Count) installer check(s) failed:" -ForegroundColor Red
+    foreach ($failure in $script:Failures) {
+        Write-Host "  - $failure" -ForegroundColor Red
+    }
+    Show-TableDump `
+        -PropertyRows $propertyRows `
+        -CustomActionRows $customActionRows `
+        -ShortcutRows $shortcutRows `
+        -DirectoryRows $directoryRows `
+        -FileRows $fileRows
+    exit 1
+} catch {
+    Write-Host "ERROR: MSI verification failed: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host $_.ScriptStackTrace -ForegroundColor Red
+    exit 1
+}

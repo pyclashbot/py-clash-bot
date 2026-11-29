@@ -8,6 +8,8 @@ sys.path.insert(0, str(ROOT_DIR))
 
 PROJECT_NAME = "py-clash-bot"
 AUTHOR = "Matthew Miglio, Martin Miglio"
+AUTHOR_EMAIL = "matthew@pyclashbot.app"
+URL = "https://pyclashbot.app"
 DESCRIPTION = "Automated Clash Royale"
 KEYWORDS = "clash of clans bot"
 COPYRIGHT = "2023 Matthew Miglio"
@@ -45,23 +47,68 @@ build_exe_options = {
 bdist_msi_options = {
     "upgrade_code": UPGRADE_CODE,
     "add_to_path": False,
+    "all_users": False,
+    "product_name": PROJECT_NAME,
     # cx-freeze 8.4+ removed bdist_msi's target_version, so without these the
     # filename/ProductVersion fall back to pyproject's v0.0.0 placeholder.
     "product_version": VERSION,
     "output_name": f"pyclashbot-{VERSION}-win64.msi",
-    "initial_target_dir": f"[ProgramFilesFolder]\\{PROJECT_NAME}",
+    # Per-user install: no admin prompt for the file copy, and the install
+    # lands next to other per-user apps. Note that the executable is still
+    # built with uac_admin=True (see below), so launching it elevates; only
+    # the install location/scope changes here.
+    #
+    # Migration: older MSIs installed to [ProgramFilesFolder]\py-clash-bot,
+    # so a user who already has one of those should uninstall it first (the
+    # upgrade code removes it during install in the normal case, but a stale
+    # Program Files copy may remain if it was installed machine-wide).
+    # Settings, logs, and recordings live under %APPDATA% and are unaffected.
+    "initial_target_dir": rf"[LocalAppDataFolder]\Programs\{PROJECT_NAME}",
+    "install_icon": str(ICON_PATH),
+    "launch_on_finish": True,
     "summary_data": {
         "author": AUTHOR,
         "comments": DESCRIPTION,
         "keywords": KEYWORDS,
+    },
+    # cx_Freeze only emits one native shortcut (the desktop one configured on
+    # Executable below). Add the Start Menu entry through raw MSI tables:
+    # the Start Menu folder itself, a "py-clash-bot" folder inside it, and a
+    # shortcut in that folder. Column order matches msilib's schema
+    # (Directory: 3 columns, Shortcut: 12 columns); the ProgramMenuFolder row
+    # is the built-in-folder entry from cx_Freeze's bdist_msi docs.
+    "data": {
+        "Directory": [
+            ("ProgramMenuFolder", "TARGETDIR", "."),
+            ("ProgramMenuDir", "ProgramMenuFolder", PROJECT_NAME),
+        ],
+        "Shortcut": [
+            (
+                "S_START_0",
+                "ProgramMenuDir",
+                PROJECT_NAME,
+                "TARGETDIR",
+                f"[TARGETDIR]{PROJECT_NAME}.exe",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "TARGETDIR",
+            ),
+        ],
     },
 }
 
 exe = Executable(
     script=ENTRY_POINT,
     base="Win32GUI" if GUI else None,
+    # Deliberate: the bot controls an emulator and needs administrator rights.
+    # Changing this is out of scope for the installer cleanup.
     uac_admin=True,
-    shortcut_name=f"{PROJECT_NAME} {VERSION}",
+    # Stable shortcut names (no version) so upgrades don't leave stale links.
+    shortcut_name=PROJECT_NAME,
     shortcut_dir="DesktopFolder",
     target_name=f"{PROJECT_NAME}.exe",
     copyright=COPYRIGHT,
@@ -71,6 +118,9 @@ exe = Executable(
 setup(
     name=PROJECT_NAME,
     description=DESCRIPTION,
+    author=AUTHOR,
+    author_email=AUTHOR_EMAIL,
+    url=URL,
     executables=[exe],
     options={
         "bdist_msi": bdist_msi_options,
