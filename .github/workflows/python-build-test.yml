@@ -46,47 +46,49 @@ jobs:
             throw "MSI install failed with exit code $($process.ExitCode)"
           }
 
-          # Per-user install lands under LocalAppData; elevated runners fall
-          # back to a per-machine location, so accept the documented paths.
-          $exeCandidates = @(
-            (Join-Path $env:LOCALAPPDATA 'Programs\py-clash-bot\py-clash-bot.exe'),
-            'C:\Program Files\py-clash-bot\py-clash-bot.exe',
-            'C:\Program Files (x86)\py-clash-bot\py-clash-bot.exe'
-          )
-          $installedExe = $exeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $installedExe) {
-            Write-Host 'Checked install locations:'
-            $exeCandidates | ForEach-Object { Write-Host "  $_" }
+          # The MSI pins the target: MSIINSTALLPERUSER=1 + A_SET_TARGET_DIR
+          # always resolve to [LocalAppDataFolder]\Programs\py-clash-bot, so
+          # this exact path is the contract, not a fallback candidate.
+          $installedExe = Join-Path $env:LOCALAPPDATA 'Programs\py-clash-bot\py-clash-bot.exe'
+          if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+            Write-Host "Missing installed executable: $installedExe"
             if (Test-Path -LiteralPath $log) {
               Write-Host '--- msi-install.log (tail) ---'
               Get-Content -LiteralPath $log -Tail 200
             }
-            throw 'Installed py-clash-bot.exe was not found in any expected location'
+            throw "Installed py-clash-bot.exe was not found at $installedExe"
           }
           Write-Host "Found installed executable: $installedExe"
 
-          # The shortcut must be a stable "py-clash-bot.lnk" somewhere in the
-          # user's Start Menu tree (or on a Desktop). Do not launch the app:
-          # it requests elevation via uac_admin=True.
-          $shortcutRoots = @(
-            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
-            (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'),
-            [Environment]::GetFolderPath('Desktop'),
-            (Join-Path $env:PUBLIC 'Desktop')
-          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+          # Both shortcuts are required, as exact paths: a per-user Start Menu
+          # entry plus a Desktop entry, both named "py-clash-bot.lnk". Asserting
+          # them separately stops a present Desktop shortcut from masking a
+          # missing Start Menu one. The ProgramData/Public Desktop variants are
+          # only accepted as the per-machine equivalents of each scope.
+          # Do not launch the app: it requests elevation via uac_admin=True.
+          $startMenuCandidates = @(
+            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\py-clash-bot\py-clash-bot.lnk'),
+            (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\py-clash-bot\py-clash-bot.lnk')
+          )
+          $startMenu = $startMenuCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $startMenu) {
+            Write-Host 'Looked for the Start Menu shortcut at:'
+            $startMenuCandidates | ForEach-Object { Write-Host "  $_" }
+            throw "Start Menu shortcut py-clash-bot.lnk was not found (expected $($startMenuCandidates[0]))"
+          }
+          Write-Host "Found Start Menu shortcut: $startMenu"
 
-          $shortcut = $null
-          foreach ($root in $shortcutRoots) {
-            $shortcut = Get-ChildItem -LiteralPath $root -Filter 'py-clash-bot.lnk' -Recurse -File -ErrorAction SilentlyContinue |
-              Select-Object -First 1
-            if ($shortcut) { break }
+          $desktopCandidates = @(
+            (Join-Path ([Environment]::GetFolderPath('Desktop')) 'py-clash-bot.lnk'),
+            (Join-Path $env:PUBLIC 'Desktop\py-clash-bot.lnk')
+          )
+          $desktop = $desktopCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $desktop) {
+            Write-Host 'Looked for the Desktop shortcut at:'
+            $desktopCandidates | ForEach-Object { Write-Host "  $_" }
+            throw "Desktop shortcut py-clash-bot.lnk was not found (expected $($desktopCandidates[0]))"
           }
-          if (-not $shortcut) {
-            Write-Host 'Searched for py-clash-bot.lnk under:'
-            $shortcutRoots | ForEach-Object { Write-Host "  $_" }
-            throw 'Start Menu/Desktop shortcut py-clash-bot.lnk was not found after install'
-          }
-          Write-Host "Found shortcut: $($shortcut.FullName)"
+          Write-Host "Found Desktop shortcut: $desktop"
       - name: MSI uninstall (best effort)
         if: always()
         continue-on-error: true

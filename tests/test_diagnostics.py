@@ -103,4 +103,4 @@ def test_log_tail_lines_zero_skips_content(monkeypatch, tmp_path):
     report = diag.build_diagnostics_report(log_path=str(log_file), log_tail_lines=0)
 
     assert "only-line" not in report
-    assert "(log file is empty)" in report
+    assert "(log tail disabled)" in report

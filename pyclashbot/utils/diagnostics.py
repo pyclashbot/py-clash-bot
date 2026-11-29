@@ -1,8 +1,9 @@
 """Build a plain-text diagnostics report for support requests.
 
 The report is meant to be pasted into a Discord message or support ticket: it
-summarises the app/OS/paths and the tail of the current log, and never includes
-credentials or settings that are sensitive.
+summarises the app/OS/paths and the tail of the current log. It never includes
+credentials (there are none to include); it does include device serials,
+settings, and local file paths, since those are what support needs to debug.
 
 Heavy machinery (machine probes, PowerShell, psutil) is deliberately avoided so
 building a report stays cheap and works even when the bot is half-broken.
@@ -208,7 +209,7 @@ def build_diagnostics_report(
     if tail is None:
         lines.append("(log file not found or unreadable)")
     elif not tail:
-        lines.append("(log file is empty)")
+        lines.append("(log tail disabled)" if log_tail_lines <= 0 else "(log file is empty)")
     else:
         lines.extend(tail)
 

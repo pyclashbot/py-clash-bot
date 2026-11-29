@@ -93,9 +93,9 @@ function Get-MsiRows {
     }
 
     try {
-        $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+        $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, @())
         while ($true) {
-            $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+            $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, @())
             if ($null -eq $record) {
                 break
             }
@@ -111,7 +111,7 @@ function Get-MsiRows {
             $rows.Add([pscustomobject]@{ Values = $values })
         }
     } finally {
-        $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
+        $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, @())
     }
 
     return $rows

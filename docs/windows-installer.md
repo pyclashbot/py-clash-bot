@@ -16,7 +16,8 @@ from the [latest release](https://github.com/pyclashbot/py-clash-bot/releases/la
 
 The app itself still requests administrator rights every time it launches,
 because it needs them to control the emulator. Accept the UAC prompt — that is
-expected and unrelated to the installer.
+expected and unrelated to the installer. The prompt you may see at the very end
+of setup is the app launching, not the installer asking to elevate.
 
 ## Where are my settings, logs, and recordings?
 
@@ -40,9 +41,19 @@ Older releases installed to `C:\Program Files\py-clash-bot` or
 `C:\Program Files (x86)\py-clash-bot`, depending on the Windows version (the old
 installer used the 32-bit Program Files folder).
 
-1. If **Add or Remove Programs** lists two copies of py-clash-bot, uninstall the
-   old one first (the Program Files entry). This may ask for administrator
-   rights — that's the old installer, not the new one.
+**Uninstall any older py-clash-bot from Add or Remove Programs before you run
+this MSI.** The new installer keeps the same upgrade code, so it first removes
+the previous version — and removing a machine-wide `Program Files` copy needs
+administrator rights the per-user install doesn't have. Attempting the upgrade
+in place can therefore fail with error 1925 or 1603.
+
+You can spot the old entry by its location: it points at
+`C:\Program Files (x86)\py-clash-bot` (or `C:\Program Files\py-clash-bot`).
+Uninstalling it may ask for administrator rights — that's the old installer,
+not the new one.
+
+1. Uninstall the old py-clash-bot entry (the `Program Files` one) from
+   **Add or Remove Programs**.
 2. Install the new `.msi` as usual.
 3. Your settings, logs, and recordings are preserved; they live under
    `%APPDATA%\py-clash-bot`, which neither installer touches.

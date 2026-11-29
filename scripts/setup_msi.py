@@ -58,11 +58,12 @@ bdist_msi_options = {
     # built with uac_admin=True (see below), so launching it elevates; only
     # the install location/scope changes here.
     #
-    # Migration: older MSIs installed to [ProgramFilesFolder]\py-clash-bot,
-    # so a user who already has one of those should uninstall it first (the
-    # upgrade code removes it during install in the normal case, but a stale
-    # Program Files copy may remain if it was installed machine-wide).
-    # Settings, logs, and recordings live under %APPDATA% and are unaffected.
+    # Migration: older MSIs installed to [ProgramFilesFolder]\py-clash-bot.
+    # Because this package keeps the same UpgradeCode, RemoveExistingProducts
+    # runs early and tries to uninstall that older product; the unelevated
+    # per-user install can then fail (1925/1603) unless the user removes the
+    # old entry from Add/Remove Programs first. Settings, logs, and recordings
+    # live under %APPDATA% and are unaffected.
     "initial_target_dir": rf"[LocalAppDataFolder]\Programs\{PROJECT_NAME}",
     "install_icon": str(ICON_PATH),
     "launch_on_finish": True,
@@ -77,10 +78,13 @@ bdist_msi_options = {
     # shortcut in that folder. Column order matches msilib's schema
     # (Directory: 3 columns, Shortcut: 12 columns); the ProgramMenuFolder row
     # is the built-in-folder entry from cx_Freeze's bdist_msi docs.
+    #
+    # DefaultDir uses the "short|long" form: Directory table names must have a
+    # valid 8.3 short name, and msiexec rejects a bare long name here.
     "data": {
         "Directory": [
             ("ProgramMenuFolder", "TARGETDIR", "."),
-            ("ProgramMenuDir", "ProgramMenuFolder", PROJECT_NAME),
+            ("ProgramMenuDir", "ProgramMenuFolder", "PY-CLA~1|py-clash-bot"),
         ],
         "Shortcut": [
             (
