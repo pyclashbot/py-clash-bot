@@ -58,12 +58,11 @@ bdist_msi_options = {
     # built with uac_admin=True (see below), so launching it elevates; only
     # the install location/scope changes here.
     #
-    # Migration: older MSIs installed to [ProgramFilesFolder]\py-clash-bot.
-    # Because this package keeps the same UpgradeCode, RemoveExistingProducts
-    # runs early and tries to uninstall that older product; the unelevated
-    # per-user install can then fail (1925/1603) unless the user removes the
-    # old entry from Add/Remove Programs first. Settings, logs, and recordings
-    # live under %APPDATA% and are unaffected.
+    # Migration: releases since at least 3.1.5 already installed per-user to
+    # this same folder, so installing over them is an in-place upgrade (one ARP
+    # entry, %APPDATA% settings preserved) -- verified on Windows 11 from 3.1.5
+    # and 3.3.2. Only a genuinely machine-wide [ProgramFilesFolder] copy needs
+    # removing first, because RemoveExistingProducts runs unelevated here.
     "initial_target_dir": rf"[LocalAppDataFolder]\Programs\{PROJECT_NAME}",
     "install_icon": str(ICON_PATH),
     "launch_on_finish": True,
@@ -85,6 +84,11 @@ bdist_msi_options = {
         "Directory": [
             ("ProgramMenuFolder", "TARGETDIR", "."),
             ("ProgramMenuDir", "ProgramMenuFolder", "PY-CLA~1|py-clash-bot"),
+        ],
+        # Add/Remove Programs shows an empty "install location" without this;
+        # the formatted value resolves to the per-user folder set above.
+        "Property": [
+            ("ARPINSTALLLOCATION", "[TARGETDIR]"),
         ],
         "Shortcut": [
             (

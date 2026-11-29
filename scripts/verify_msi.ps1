@@ -303,6 +303,14 @@ try {
     Test-Check -Name 'ARPPRODUCTICON' -Ok (-not [string]::IsNullOrWhiteSpace($arpIcon)) `
         -Actual "'$arpIcon'" -Expected 'a non-empty icon id'
 
+    # --- Add/Remove Programs install location -----------------------------
+    # Without ARPINSTALLLOCATION, Apps & Features shows a blank "install
+    # location" (seen on the Windows rig), so require the exact formatted
+    # value that resolves to the per-user target directory.
+    $arpInstallLocation = [string]($properties['ARPINSTALLLOCATION'])
+    Test-Check -Name 'ARPINSTALLLOCATION' -Ok ($arpInstallLocation -eq '[TARGETDIR]') `
+        -Actual "'$arpInstallLocation'" -Expected "'[TARGETDIR]'"
+
     # --- Install target ---------------------------------------------------
     $targetAction = $customActionRows |
         Where-Object { [string]($_[0]) -eq 'A_SET_TARGET_DIR' } |

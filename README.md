@@ -72,7 +72,7 @@ Default settings work for most users. Only enable "Show advanced settings" to ch
 
 On Windows, settings, logs, and recordings live in `%APPDATA%\py-clash-bot` — outside the install folder — so upgrading or moving the app keeps them.
 
-If you upgraded from an older release, **uninstall the old py-clash-bot from Add or Remove Programs before running this MSI**. Older releases installed to `C:\Program Files (x86)\py-clash-bot` (or `C:\Program Files\py-clash-bot`); the new per-user installer can't remove that machine-wide copy itself and the upgrade can fail with error 1925 or 1603. See [docs/windows-installer.md](docs/windows-installer.md) for details and troubleshooting.
+If you upgraded from an older release, you don't need to do anything first: releases since at least 3.1.5 also install per-user under `%LocalAppData%\Programs\py-clash-bot`, so upgrading from 3.1.5 or 3.3.2 is in-place and keeps a single Add or Remove Programs entry along with your settings. Only if Add or Remove Programs shows an old py-clash-bot under `C:\Program Files` (or `C:\Program Files (x86)`) should you uninstall that first — it may ask for administrator rights. See [docs/windows-installer.md](docs/windows-installer.md) for details and troubleshooting.
 
 ### Headless Linux
 

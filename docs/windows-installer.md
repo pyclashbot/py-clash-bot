@@ -36,27 +36,20 @@ upgrading or reinstalling py-clash-bot leaves your settings intact. Use the
 
 ## Upgrading from an older version
 
-Newer installers put py-clash-bot under `%LocalAppData%\Programs\py-clash-bot`.
-Older releases installed to `C:\Program Files\py-clash-bot` or
-`C:\Program Files (x86)\py-clash-bot`, depending on the Windows version (the old
-installer used the 32-bit Program Files folder).
+Releases since at least **3.1.5** also install per-user under
+`%LocalAppData%\Programs\py-clash-bot`, so installing this `.msi` over one of
+them is an ordinary in-place upgrade: one Add or Remove Programs entry, no
+administrator prompt for the file copy, and your settings are kept. Upgrading
+straight from 3.1.5 and from 3.3.2 to this build was verified on Windows 11.
 
-**Uninstall any older py-clash-bot from Add or Remove Programs before you run
-this MSI.** The new installer keeps the same upgrade code, so it first removes
-the previous version — and removing a machine-wide `Program Files` copy needs
-administrator rights the per-user install doesn't have. Attempting the upgrade
-in place can therefore fail with error 1925 or 1603.
+If Add or Remove Programs shows a py-clash-bot entry pointing at
+`C:\Program Files\py-clash-bot` (or `C:\Program Files (x86)\py-clash-bot`), that
+is a genuinely machine-wide install from an old build. Uninstall it before
+installing this `.msi` — that uninstall may ask for administrator rights
+because it belongs to the old installer, not this one.
 
-You can spot the old entry by its location: it points at
-`C:\Program Files (x86)\py-clash-bot` (or `C:\Program Files\py-clash-bot`).
-Uninstalling it may ask for administrator rights — that's the old installer,
-not the new one.
-
-1. Uninstall the old py-clash-bot entry (the `Program Files` one) from
-   **Add or Remove Programs**.
-2. Install the new `.msi` as usual.
-3. Your settings, logs, and recordings are preserved; they live under
-   `%APPDATA%\py-clash-bot`, which neither installer touches.
+Either way, settings, logs, and recordings live under `%APPDATA%\py-clash-bot`
+and are preserved; neither installer touches them.
 
 ## Windows SmartScreen warning
 
