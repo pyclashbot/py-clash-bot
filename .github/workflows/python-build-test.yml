@@ -10,6 +10,8 @@ jobs:
   build-windows:
     name: Build Windows MSI
     runs-on: windows-latest
+    # msiexec can hang on a broken package; never let that hang the workflow.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@master
       - name: Install uv
@@ -19,6 +21,99 @@ jobs:
       - name: Build package
         run: |
           uv run --group build scripts/setup_msi.py bdist_msi --target-version v0.0.0
+      - name: Verify MSI installer contract
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/verify_msi.ps1 -DistDir ./dist -Version 'v0.0.0'
+      - name: MSI install smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $msi = Get-ChildItem -Path ./dist -Filter 'pyclashbot*.msi' -File | Select-Object -First 1
+          if (-not $msi) { throw 'No pyclashbot*.msi found in ./dist' }
+
+          $log = Join-Path (Get-Location) 'msi-install.log'
+          Write-Host "Installing $($msi.FullName)"
+          $arguments = "/i `"$($msi.FullName)`" /qn /norestart /l*v `"$log`""
+          $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
+          Write-Host "msiexec /i exit code: $($process.ExitCode)"
+          if ($process.ExitCode -notin @(0, 3010)) {
+            if (Test-Path -LiteralPath $log) {
+              Write-Host '--- msi-install.log (tail) ---'
+              Get-Content -LiteralPath $log -Tail 200
+            }
+            throw "MSI install failed with exit code $($process.ExitCode)"
+          }
+
+          # The MSI pins the target: MSIINSTALLPERUSER=1 + A_SET_TARGET_DIR
+          # always resolve to [LocalAppDataFolder]\Programs\py-clash-bot, so
+          # this exact path is the contract, not a fallback candidate.
+          $installedExe = Join-Path $env:LOCALAPPDATA 'Programs\py-clash-bot\py-clash-bot.exe'
+          if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+            Write-Host "Missing installed executable: $installedExe"
+            if (Test-Path -LiteralPath $log) {
+              Write-Host '--- msi-install.log (tail) ---'
+              Get-Content -LiteralPath $log -Tail 200
+            }
+            throw "Installed py-clash-bot.exe was not found at $installedExe"
+          }
+          Write-Host "Found installed executable: $installedExe"
+
+          # Both shortcuts are required, as exact paths: a per-user Start Menu
+          # entry plus a Desktop entry, both named "py-clash-bot.lnk". Asserting
+          # them separately stops a present Desktop shortcut from masking a
+          # missing Start Menu one. The ProgramData/Public Desktop variants are
+          # only accepted as the per-machine equivalents of each scope.
+          # Do not launch the app: it requests elevation via uac_admin=True.
+          $startMenuCandidates = @(
+            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\py-clash-bot\py-clash-bot.lnk'),
+            (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\py-clash-bot\py-clash-bot.lnk')
+          )
+          $startMenu = $startMenuCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $startMenu) {
+            Write-Host 'Looked for the Start Menu shortcut at:'
+            $startMenuCandidates | ForEach-Object { Write-Host "  $_" }
+            throw "Start Menu shortcut py-clash-bot.lnk was not found (expected $($startMenuCandidates[0]))"
+          }
+          Write-Host "Found Start Menu shortcut: $startMenu"
+
+          $desktopCandidates = @(
+            (Join-Path ([Environment]::GetFolderPath('Desktop')) 'py-clash-bot.lnk'),
+            (Join-Path $env:PUBLIC 'Desktop\py-clash-bot.lnk')
+          )
+          $desktop = $desktopCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $desktop) {
+            Write-Host 'Looked for the Desktop shortcut at:'
+            $desktopCandidates | ForEach-Object { Write-Host "  $_" }
+            throw "Desktop shortcut py-clash-bot.lnk was not found (expected $($desktopCandidates[0]))"
+          }
+          Write-Host "Found Desktop shortcut: $desktop"
+      - name: MSI uninstall (best effort)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem -Path ./dist -Filter 'pyclashbot*.msi' -File | Select-Object -First 1
+          if (-not $msi) { Write-Host 'No MSI to uninstall'; exit 0 }
+          $log = Join-Path (Get-Location) 'msi-uninstall.log'
+          $arguments = "/x `"$($msi.FullName)`" /qn /norestart /l*v `"$log`""
+          $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
+          Write-Host "msiexec /x exit code: $($process.ExitCode)"
+          if ($process.ExitCode -notin @(0, 3010, 1605)) {
+            Write-Host 'Uninstall was not clean (best effort only):'
+            if (Test-Path -LiteralPath $log) {
+              Get-Content -LiteralPath $log -Tail 100
+            }
+          }
+      - name: Upload MSI install logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: py-clash-bot-msi-install-logs
+          path: msi-*.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload MSI Artifact
         uses: actions/upload-artifact@v4
         with:

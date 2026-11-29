@@ -30,7 +30,13 @@ An open-source automation tool for Clash Royale on Windows and macOS. Uses Andro
 
 ### 1. Install py-clash-bot
 
-**Windows:** Download the installer from [releases](https://github.com/pyclashbot/py-clash-bot/releases) and run it.
+**Windows:** [Download for Windows](https://github.com/pyclashbot/py-clash-bot/releases/latest) and double-click the downloaded `.msi`.
+
+The installer is per-user: it installs under `%LocalAppData%\Programs\py-clash-bot` and is designed not to ask for administrator rights. It adds a **py-clash-bot** shortcut to your desktop and Start Menu and starts the app when it finishes.
+
+When the app starts, Windows will ask for administrator rights. Choose **Yes** — the app needs them to control the emulator.
+
+This build isn't code-signed yet, so Windows may show a SmartScreen warning; see [docs/windows-installer.md](docs/windows-installer.md) for the standard workaround and other installer troubleshooting.
 
 **macOS:** Download the DMG from [releases](https://github.com/pyclashbot/py-clash-bot/releases), drag to Applications. On first launch, go to **System Settings > Privacy & Security** and click "Allow" for py-clash-bot.
 
@@ -61,6 +67,12 @@ Choose one:
 7. Enable the jobs you want on the **Jobs** tab, then click **Start** again to begin automation
 
 Default settings work for most users. Only enable "Show advanced settings" to change render mode if troubleshooting.
+
+### Where are my settings?
+
+On Windows, settings, logs, and recordings live in `%APPDATA%\py-clash-bot` — outside the install folder — so upgrading or moving the app keeps them.
+
+If you upgraded from an older release, you don't need to do anything first: releases since at least 3.1.5 also install per-user under `%LocalAppData%\Programs\py-clash-bot`, so upgrading from 3.1.5 or 3.3.2 is in-place and keeps a single Add or Remove Programs entry along with your settings. Only if Add or Remove Programs shows an old py-clash-bot under `C:\Program Files` (or `C:\Program Files (x86)`) should you uninstall that first — it may ask for administrator rights. See [docs/windows-installer.md](docs/windows-installer.md) for details and troubleshooting.
 
 ### Headless Linux
 
