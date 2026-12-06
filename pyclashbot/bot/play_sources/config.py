@@ -8,6 +8,7 @@ resulting :class:`PlaySource`.
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -86,6 +87,16 @@ def validate_remote_url(url: str) -> str:
     return candidate
 
 
+def _is_loopback_host(host: str) -> bool:
+    normalized = host.strip("[]").lower()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
 def validate_play_source_config(config: PlaySourceConfig) -> None:
     """Validate configuration without connecting to anything."""
     if not config.remote_enabled:
@@ -94,7 +105,13 @@ def validate_play_source_config(config: PlaySourceConfig) -> None:
         raise PlaySourceConfigError(
             "Remote play cannot be combined with 'Random card plays'. Turn off one of them to start.",
         )
-    validate_remote_url(config.remote_url)
+    url = validate_remote_url(config.remote_url)
+    parsed = urlparse(url)
+    if config.remote_api_key.strip() and parsed.scheme == "ws" and not _is_loopback_host(parsed.hostname or ""):
+        raise PlaySourceConfigError(
+            "Remote play sends the API key as a bearer token, so a non-local ws:// URL is insecure. "
+            "Use wss:// or remove the API key.",
+        )
 
 
 def create_play_source(config: PlaySourceConfig) -> PlaySource:

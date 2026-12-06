@@ -8,6 +8,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 __all__ = [
+    "MIN_REDACTABLE_SECRET_LENGTH",
     "REDACTED",
     "RedactionSegment",
     "endpoint_id",
@@ -17,6 +18,11 @@ __all__ = [
 ]
 
 REDACTED = "<redacted>"
+# Replacing one- or two-character values globally corrupts unrelated text (for
+# example a username of "u" would rewrite "authorization"). Shorter secrets
+# are still protected when they appear inside a configured URL or a bearer
+# header, which have their own structured redaction paths.
+MIN_REDACTABLE_SECRET_LENGTH = 4
 _REDACTED_URL = "<redacted-url>"
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)\S+")
@@ -85,5 +91,7 @@ def redact_secret(text: str, secret: str | None) -> str:
     if secret:
         candidates = {secret, secret.strip()}
         for candidate in sorted((value for value in candidates if value), key=len, reverse=True):
+            if len(candidate) < MIN_REDACTABLE_SECRET_LENGTH:
+                continue
             redacted = redacted.replace(candidate, REDACTED)
     return _BEARER_PATTERN.sub(rf"\1{REDACTED}", redacted)

@@ -15,7 +15,11 @@ from ttkbootstrap.constants import LEFT, READONLY, YES, X
 from ttkbootstrap.style import Colors
 from ttkbootstrap.widgets import ToolTip
 
-from pyclashbot.bot.play_sources import PlaySourceConfigError, validate_remote_url
+from pyclashbot.bot.play_sources import (
+    PlaySourceConfig,
+    PlaySourceConfigError,
+    validate_play_source_config,
+)
 from pyclashbot.emulators import EmulatorType, get_available_emulators
 from pyclashbot.interface.config import (
     BLUESTACKS_DEVICE_CONFIG,
@@ -1184,7 +1188,13 @@ class PyClashBotUI(ttk.Window):
             )
             return
         try:
-            validate_remote_url(url)
+            validate_play_source_config(
+                PlaySourceConfig(
+                    remote_enabled=True,
+                    remote_url=url,
+                    remote_api_key=str(self.remote_api_key_var.get()),
+                ),
+            )
         except PlaySourceConfigError as exc:
             label.configure(text=str(exc), bootstyle="danger")
             return

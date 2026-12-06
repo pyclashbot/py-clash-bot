@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -154,6 +155,7 @@ def test_remote_feedback_reports_random_card_plays_conflict() -> None:
     ui = PyClashBotUI.__new__(PyClashBotUI)
     ui.remote_play_var = cast("tk.BooleanVar", _FakeVar(True))
     ui.remote_url_var = cast("tk.StringVar", _FakeVar(REMOTE_URL))
+    ui.remote_api_key_var = cast("tk.StringVar", _FakeVar(""))
     ui.remote_endpoint_id_var = cast("tk.StringVar", _FakeVar(""))
     ui.jobs_vars = cast(
         "dict[UIField, ttk.BooleanVar]",
@@ -185,6 +187,9 @@ def test_remote_values_persist_and_map_into_worker_jobs(tmp_path: Path, monkeypa
     assert loaded[UIField.REMOTE_PLAY_USER_TOGGLE.value] is True
     assert jobs[UIField.REMOTE_PLAY_URL.value] == REMOTE_URL
     assert jobs[UIField.REMOTE_PLAY_API_KEY.value] == API_KEY
+    if os.name == "posix":
+        mode = (tmp_path / "user_settings.json").stat().st_mode & 0o777
+        assert mode == 0o600
 
 
 def test_disabled_remote_returns_heuristic() -> None:
@@ -506,6 +511,14 @@ def test_bare_configured_host_and_port_are_redacted_in_errors_and_logs(
     fallback.close()
 
 
+def test_short_url_components_and_keys_do_not_corrupt_unrelated_text() -> None:
+    url_source = RemotePlaySource("wss://u:p@example.invalid/a")
+    assert url_source._redact("authorization failed") == "authorization failed"
+
+    key_source = RemotePlaySource("wss://example.invalid/v1/cnp", auth_token="a")
+    assert key_source._redact("cannot connect to server") == "cannot connect to server"
+
+
 def test_short_secret_and_userinfo_do_not_corrupt_endpoint_id(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -514,6 +527,7 @@ def test_short_secret_and_userinfo_do_not_corrupt_endpoint_id(
     ui = PyClashBotUI.__new__(PyClashBotUI)
     ui.remote_play_var = cast("tk.BooleanVar", _FakeVar(True))
     ui.remote_url_var = cast("tk.StringVar", _FakeVar(url))
+    ui.remote_api_key_var = cast("tk.StringVar", _FakeVar(""))
     ui.remote_endpoint_id_var = cast("tk.StringVar", _FakeVar(""))
     ui.jobs_vars = cast("dict[UIField, ttk.BooleanVar]", {})
     label = _FakeLabel()
@@ -549,6 +563,7 @@ def test_span_redaction_survives_reserved_values_across_paths(
     ui = PyClashBotUI.__new__(PyClashBotUI)
     ui.remote_play_var = cast("tk.BooleanVar", _FakeVar(True))
     ui.remote_url_var = cast("tk.StringVar", _FakeVar(ADVERSARIAL_URL))
+    ui.remote_api_key_var = cast("tk.StringVar", _FakeVar(""))
     ui.remote_endpoint_id_var = cast("tk.StringVar", _FakeVar(""))
     ui.jobs_vars = cast("dict[UIField, ttk.BooleanVar]", {})
     ui.remote_feedback = cast("ttk.Label", _FakeLabel())
@@ -726,6 +741,42 @@ def test_random_card_plays_with_remote_play_is_rejected() -> None:
         validate_play_source_config(config)
     with pytest.raises(PlaySourceConfigError, match="Random card plays"):
         create_play_source(config)
+
+
+def test_insecure_ws_with_api_key_is_rejected() -> None:
+    config = PlaySourceConfig(
+        remote_enabled=True,
+        remote_url="ws://example.invalid/v1/cnp",
+        remote_api_key=API_KEY,
+    )
+
+    with pytest.raises(PlaySourceConfigError, match="wss"):
+        validate_play_source_config(config)
+    with pytest.raises(PlaySourceConfigError, match="wss"):
+        create_play_source(config)
+
+
+def test_insecure_ws_without_api_key_is_allowed() -> None:
+    validate_play_source_config(
+        PlaySourceConfig(remote_enabled=True, remote_url="ws://example.invalid/v1/cnp"),
+    )
+
+
+def test_insecure_ws_with_api_key_is_allowed_for_loopback() -> None:
+    validate_play_source_config(
+        PlaySourceConfig(
+            remote_enabled=True,
+            remote_url="ws://[::1]:8765/cnp",
+            remote_api_key=API_KEY,
+        ),
+    )
+    validate_play_source_config(
+        PlaySourceConfig(
+            remote_enabled=True,
+            remote_url="ws://localhost:8765/cnp",
+            remote_api_key=API_KEY,
+        ),
+    )
 
 
 def test_gui_preflight_rejects_random_card_plays_with_remote_play() -> None:
