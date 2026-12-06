@@ -31,8 +31,10 @@ from pyclashbot.bot.play_sources.base import (
 from pyclashbot.bot.play_sources.heuristic import HeuristicPlaySource
 from pyclashbot.bot.play_sources.types import (
     PlayAction,
+    RemotePlaySourceAuthError,
     RemotePlaySourceError,
     RemotePlaySourceUnavailableError,
+    RemotePlaySourceUpstreamError,
 )
 from pyclashbot.utils.redaction import (
     REDACTED,
@@ -80,6 +82,38 @@ _log = logging.getLogger(__name__)
 # leaving the action queued until the next one.
 DEFAULT_REPLY_WAIT_S = 0.2
 _REPLY_POLL_INTERVAL_S = 0.01
+
+_MAX_CONNECT_ATTEMPTS = 3
+_CONNECT_BACKOFF_S = (0.25, 0.5)
+_MAX_CONSECUTIVE_TRANSIENT_ERRORS = 3
+_AUTH_MARKERS = ("401", "403", "invalidstatus", "unauthorized", "forbidden")
+_TRANSIENT_MARKERS = (
+    "upstream_error",
+    "upstream",
+    "502",
+    "503",
+    "504",
+    "no upstreams available",
+    "inference failed",
+)
+
+
+def _failure_text(exc: Exception, last_error: str | None) -> str:
+    return " ".join(part for part in (str(exc), last_error or "") if part)
+
+
+def _matches_any(text: str, markers: tuple[str, ...]) -> bool:
+    lowered = text.lower()
+    return any(marker in lowered for marker in markers)
+
+
+def _is_auth_failure_text(text: str) -> bool:
+    return _matches_any(text, _AUTH_MARKERS)
+
+
+def _is_transient_failure_text(text: str) -> bool:
+    return _matches_any(text, _TRANSIENT_MARKERS)
+
 
 _REQUIRED_CONTRACT_VERSION = (0, 3)
 _TYPED_CLIENT_REQUIREMENT = (
@@ -144,6 +178,9 @@ class CnPClient(Protocol):
 
     @property
     def last_drop_reason(self) -> str | None: ...
+
+    @property
+    def last_error(self) -> str | None: ...
 
     def connect(self) -> Capabilities | None: ...
 
@@ -294,6 +331,7 @@ class RemotePlaySource:
         self._last_message_at = 0.0
         self._last_dropped = 0
         self._last_unknown_types = 0
+        self._transient_error_count = 0
         self._logger: Logger | None = None
         self._start_emulator: EmulatorProtocol | None = None
         self._start_fight_mode = "Classic 1v1"
@@ -351,17 +389,40 @@ class RemotePlaySource:
         self._capabilities = None
         self._last_dropped = 0
         self._last_unknown_types = 0
+        self._transient_error_count = 0
 
         capabilities: Capabilities | None = None
+        client: CnPClient | None = None
         caught: Exception | None = None
-        try:
-            client = self._build_client()
-            capabilities = client.connect()
-            if capabilities is not None and not capabilities["play"]:
-                raise RemotePlaySourceError("remote server does not advertise play support")
-        except Exception as exc:
-            self._client = None
-            caught = exc
+        failure_text = ""
+        auth_failure = False
+        upstream_failure = False
+
+        for attempt in range(1, _MAX_CONNECT_ATTEMPTS + 1):
+            attempt_client: CnPClient | None = None
+            try:
+                attempt_client = self._build_client()
+                capabilities = attempt_client.connect()
+                if capabilities is not None and not capabilities["play"]:
+                    raise RemotePlaySourceError("remote server does not advertise play support")
+                client = attempt_client
+                caught = None
+                break
+            except Exception as exc:
+                caught = exc
+                last_error = attempt_client.last_error if attempt_client is not None else None
+                failure_text = _failure_text(exc, last_error)
+                if attempt_client is not None:
+                    self._close_client_handle(attempt_client)
+                if _is_auth_failure_text(failure_text):
+                    auth_failure = True
+                    break
+                if not _is_transient_failure_text(failure_text):
+                    break
+                if attempt >= _MAX_CONNECT_ATTEMPTS:
+                    upstream_failure = True
+                    break
+                time.sleep(_CONNECT_BACKOFF_S[attempt - 1])
 
         # Re-raise outside the except block on purpose: Python would otherwise
         # chain the original exception, whose message may embed the URL or token.
@@ -371,10 +432,15 @@ class RemotePlaySource:
                 return
             if isinstance(caught, RemotePlaySourceUnavailableError):
                 raise caught
+            if auth_failure:
+                raise RemotePlaySourceAuthError(self._auth_failure_message(failure_text))
+            if upstream_failure:
+                raise RemotePlaySourceUpstreamError(self._upstream_failure_message())
             raise RemotePlaySourceError(
                 f"could not connect to remote play source {self._safe_url()!r}: {self._redact(str(caught))}",
             )
 
+        assert client is not None
         self._client = client
         self._capabilities = capabilities
         self._last_message_at = time.monotonic()
@@ -420,6 +486,10 @@ class RemotePlaySource:
                 now=now,
             )
             self._latest_seq = max(self._latest_seq, int(seq))
+            if action is not None:
+                self._transient_error_count = 0
+            elif self._transient_error_count >= _MAX_CONSECUTIVE_TRANSIENT_ERRORS:
+                raise RemotePlaySourceUpstreamError(self._upstream_failure_message())
             if messages:
                 self._last_message_at = now
             elif now - self._last_message_at > self.response_timeout_s:
@@ -445,6 +515,7 @@ class RemotePlaySource:
         self._latest_seq = -1
         self._last_action_seq = -1
         self._sent_at.clear()
+        self._transient_error_count = 0
 
     # ---- internals -----------------------------------------------------
 
@@ -544,6 +615,16 @@ class RemotePlaySource:
                 f"Client is missing {', '.join(missing)})",
             )
 
+    @staticmethod
+    def _auth_failure_message(text: str) -> str:
+        status = "401" if "401" in text else "403" if "403" in text else None
+        detail = f" (HTTP {status})" if status else ""
+        return f"the server rejected the remote play credentials{detail}; check the API key"
+
+    @staticmethod
+    def _upstream_failure_message() -> str:
+        return "remote inference is unavailable right now (upstream 503); retry shortly"
+
     def _auth_headers(self) -> dict[str, str]:
         if not self.auth_token:
             return {}
@@ -601,6 +682,12 @@ class RemotePlaySource:
                 error = message.get("error")
                 code = error.get("code", "error")
                 detail = error.get("message", "")
+                error_text = f"{code}: {detail}"
+                if _is_transient_failure_text(error_text):
+                    # Cold upstream: skip the tick with zero added latency and let
+                    # step() decide when the consecutive count trips.
+                    self._transient_error_count += 1
+                    continue
                 raise RemotePlaySourceError(f"remote error {code}: {self._redact(detail)}")
 
             if _is_play_message(message):
@@ -734,6 +821,8 @@ class RemotePlaySource:
             # Called outside the except block on purpose: raising here attaches no
             # __context__/__cause__, so an original exception that embeds the URL
             # or token is never chained onto the user-visible error.
+            if isinstance(exc, RemotePlaySourceAuthError | RemotePlaySourceUpstreamError):
+                raise exc
             raise RemotePlaySourceError(f"remote play failed: {self._redact(str(exc))}")
         self._enter_fallback(exc)
         return self.fallback.step(frame_bgr, seq, game_s)
@@ -779,14 +868,17 @@ class RemotePlaySource:
             f"Remote play unavailable ({detail}); falling back to {self.fallback.id if self.fallback else 'none'}"
         )
 
+    def _close_client_handle(self, client: CnPClient) -> None:
+        try:
+            client.close()
+        except Exception as exc:
+            _log.debug("error closing remote play client:\n%s", self._format_exception(exc))
+
     def _close_client(self) -> None:
         client = self._client
         self._client = None
         if client is not None:
-            try:
-                client.close()
-            except Exception as exc:
-                _log.debug("error closing remote play client:\n%s", self._format_exception(exc))
+            self._close_client_handle(client)
 
     def _log(self, message: str, *, level: int = logging.INFO) -> None:
         message = self._redact(message)

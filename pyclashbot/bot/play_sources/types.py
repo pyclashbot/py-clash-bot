@@ -50,5 +50,13 @@ class RemotePlaySourceError(PlaySourceError):
     """Remote decisions failed and no fallback is configured."""
 
 
+class RemotePlaySourceAuthError(RemotePlaySourceError):
+    """The server rejected the remote play credentials (HTTP 401/403)."""
+
+
+class RemotePlaySourceUpstreamError(RemotePlaySourceError):
+    """Remote inference is temporarily unavailable upstream (502/503/504)."""
+
+
 class RemotePlaySourceUnavailableError(RemotePlaySourceError):
     """The optional ``clashnet`` client is not installed."""

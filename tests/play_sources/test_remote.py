@@ -24,11 +24,14 @@ from pyclashbot.bot.play_sources import (
     HeuristicPlaySource,
     PlayAction,
     RemotePlaySource,
+    RemotePlaySourceAuthError,
     RemotePlaySourceError,
     RemotePlaySourceUnavailableError,
+    RemotePlaySourceUpstreamError,
     clashnet_typed_api_available,
     encode_frame_bgr,
 )
+from pyclashbot.bot.play_sources import remote as remote_module
 from tests.play_sources.fakes import (
     FakeClient,
     decoded_error,
@@ -40,7 +43,13 @@ from tests.play_sources.fakes import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from clashnet.decode import DecodedPlay, DecodedPlayMessage, ModelInfo, QueuedServerMessage
+    from clashnet.decode import (
+        DecodedErrorMessage,
+        DecodedPlay,
+        DecodedPlayMessage,
+        ModelInfo,
+        QueuedServerMessage,
+    )
     from clashnet.types import Capabilities
 
 
@@ -161,6 +170,159 @@ def test_remote_start_tolerates_missing_capabilities() -> None:
 
     assert source.capabilities is None
     assert source.connected
+    source.close()
+
+
+class _FlakyConnectClient(FakeClient):
+    """Fails a scripted number of connects, then behaves like FakeClient."""
+
+    def __init__(self, failures: list[Exception], last_error: str | None) -> None:
+        super().__init__()
+        self._failures = failures
+        self._last_error = last_error
+        self.attempts = 0
+
+    def connect(self) -> Capabilities | None:
+        self.attempts += 1
+        if self._failures:
+            raise self._failures.pop(0)
+        return super().connect()
+
+
+@pytest.mark.parametrize("status", ["401", "403"])
+def test_remote_auth_failure_is_typed_and_not_retried(
+    status: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: None)
+    client = _FlakyConnectClient(
+        [TimeoutError("timed out waiting for hello_ack")],
+        f"InvalidStatus: server rejected WebSocket connection: HTTP {status}",
+    )
+    source = make_remote_source(client, auth_token="secret-key-1234")
+
+    with pytest.raises(RemotePlaySourceAuthError) as excinfo:
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    message = str(excinfo.value)
+    assert status in message
+    assert "API key" in message
+    assert client.attempts == 1
+    assert "example.invalid" not in message
+    assert "secret-key-1234" not in message
+    assert "example.invalid" not in caplog.text
+    assert "secret-key-1234" not in caplog.text
+
+
+def test_remote_non_auth_connect_failure_keeps_generic_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: None)
+    client = _FlakyConnectClient([ConnectionError("refused")], None)
+    source = make_remote_source(client)
+
+    with pytest.raises(RemotePlaySourceError) as excinfo:
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    assert not isinstance(excinfo.value, RemotePlaySourceAuthError | RemotePlaySourceUpstreamError)
+    assert "could not connect" in str(excinfo.value)
+    assert client.attempts == 1
+
+
+def test_remote_retries_transient_connect_failures_then_connects(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: None)
+    client = _FlakyConnectClient(
+        [TimeoutError("handshake"), TimeoutError("handshake")],
+        "503 no upstreams available",
+    )
+    source = make_remote_source(client)
+
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    assert client.attempts == 3
+    assert source.connected
+    source.close()
+
+
+def test_remote_gives_up_after_three_transient_connect_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: None)
+    client = _FlakyConnectClient([TimeoutError("handshake")] * 5, "503 no upstreams available")
+    source = make_remote_source(client)
+
+    with pytest.raises(RemotePlaySourceUpstreamError, match="retry"):
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    assert client.attempts == 3
+
+
+def _transient_error(seq: int) -> DecodedErrorMessage:
+    return decoded_error(seq, "upstream_error", "Modal inference failed (503): no upstreams available")
+
+
+def test_remote_transient_upstream_error_skips_tick_without_sleeping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: pytest.fail("step must not sleep"))
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [_transient_error(1)]
+
+    assert source.step(frame(), 1, 1.0) is None
+    assert source._transient_error_count == 1
+    source.close()
+
+
+def test_remote_third_consecutive_transient_error_raises_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: pytest.fail("step must not sleep"))
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    for seq in (1, 2):
+        client.messages = [_transient_error(seq)]
+        assert source.step(frame(), seq, float(seq)) is None
+
+    client.messages = [_transient_error(3)]
+
+    with pytest.raises(RemotePlaySourceUpstreamError, match="unavailable"):
+        source.step(frame(), 3, 3.0)
+    source.close()
+
+
+def test_remote_transient_errors_hand_over_to_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: pytest.fail("step must not sleep"))
+    monkeypatch.setattr(
+        HeuristicPlaySource,
+        "step",
+        lambda self, frame_bgr, seq, game_s: PlayAction(kind="none", seq=seq, source="heuristic"),
+    )
+    client = FakeClient()
+    source = make_remote_source(client, fallback_enabled=True)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    for seq in (1, 2):
+        client.messages = [_transient_error(seq)]
+        assert source.step(frame(), seq, float(seq)) is None
+
+    client.messages = [_transient_error(3)]
+
+    action = source.step(frame(), 3, 3.0)
+    assert source.using_fallback
+    assert action is not None
+    assert action.source == "heuristic"
+    source.close()
+
+
+def test_remote_transient_counter_resets_after_an_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: pytest.fail("step must not sleep"))
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [_transient_error(1)]
+    assert source.step(frame(), 1, 1.0) is None
+
+    client.messages = [decoded_play(2, {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 2.0})]
+    action = source.step(frame(), 2, 2.0)
+
+    assert action is not None
+    assert action.seq == 2
+    assert source._transient_error_count == 0
     source.close()
 
 

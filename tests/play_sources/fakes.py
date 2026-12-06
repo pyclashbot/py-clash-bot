@@ -61,6 +61,7 @@ class FakeClient:
         self._dropped = 0
         self._unknown_types = 0
         self._last_drop_reason: str | None = None
+        self._last_error: str | None = None
         self.fail_on_connect = fail_on_connect
         self.fail_on_send = fail_on_send
         self.fail_on_drain = fail_on_drain
@@ -81,6 +82,13 @@ class FakeClient:
     @property
     def last_drop_reason(self) -> str | None:
         return self._last_drop_reason
+
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
+
+    def mark_last_error(self, text: str | None) -> None:
+        self._last_error = text
 
     def mark_dropped(self, count: int = 1, reason: str | None = None) -> None:
         self._dropped = count
