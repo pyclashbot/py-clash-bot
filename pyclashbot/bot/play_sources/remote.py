@@ -44,7 +44,7 @@ from pyclashbot.utils.redaction import (
 from pyclashbot.utils.versioning import __version__
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     import numpy as np
     from clashnet.decode import (
@@ -52,9 +52,10 @@ if TYPE_CHECKING:
         DecodedPlay,
         DecodedPlayMessage,
         DecodedServerMessage,
+        ModelInfo,
         PlayableMask,
     )
-    from clashnet.types import Capabilities
+    from clashnet.types import Capabilities, ImageFormat
 
     from pyclashbot.utils.logger import Logger
 
@@ -79,11 +80,25 @@ _log = logging.getLogger(__name__)
 DEFAULT_REPLY_WAIT_S = 0.2
 _REPLY_POLL_INTERVAL_S = 0.01
 
+_TYPED_CLIENT_REQUIREMENT = (
+    "remote play requires clash-net-lib >= 0.3 with 'clashnet.decode' typed decoding. "
+    "The pinned 'remote' extra is stale until that branch is published; for local "
+    "development install the clash-net-lib worktree editable: "
+    "uv pip install --no-deps -e <path-to-clash-net-lib-worktree>"
+)
+
 
 class CnPClient(Protocol):
     """The parts of ``clashnet.client.Client`` this source uses."""
 
-    connected: bool
+    @property
+    def connected(self) -> bool: ...
+
+    @property
+    def dropped(self) -> int: ...
+
+    @property
+    def unknown_types(self) -> int: ...
 
     def connect(self) -> Capabilities | None: ...
 
@@ -94,9 +109,9 @@ class CnPClient(Protocol):
         w: int,
         h: int,
         seq: int,
-        image_format: str,
+        image_format: ImageFormat,
         frame_ts: int,
-        want: tuple[Literal["state", "play"], ...],
+        want: Sequence[Literal["state", "play"]],
         consent_training: bool | None,
     ) -> None: ...
 
@@ -177,6 +192,8 @@ class RemotePlaySource:
             raise ValueError("response_timeout_s must be positive")
         if reply_wait_s < 0:
             raise ValueError("reply_wait_s must be non-negative")
+        if "play" not in want:
+            raise ValueError("want must include 'play'; this source has no decision to execute otherwise")
 
         min_stale_after_s = 1.0 / hz
         if stale_after_s < min_stale_after_s:
@@ -221,6 +238,8 @@ class RemotePlaySource:
         self._last_action_seq = -1
         self._sent_at: dict[int, float] = {}
         self._last_message_at = 0.0
+        self._last_dropped = 0
+        self._last_unknown_types = 0
         self._logger: Logger | None = None
         self._start_emulator: EmulatorProtocol | None = None
         self._start_fight_mode = "Classic 1v1"
@@ -232,7 +251,23 @@ class RemotePlaySource:
 
     @property
     def connected(self) -> bool:
-        return self._client is not None and bool(getattr(self._client, "connected", False))
+        return self._client is not None and self._client.connected
+
+    @property
+    def dropped(self) -> int:
+        """Inbound messages the transport rejected as malformed."""
+        client = self._client
+        if client is None:
+            return self._last_dropped
+        return client.dropped
+
+    @property
+    def unknown_types(self) -> int:
+        """Inbound messages the transport ignored because their type is unknown."""
+        client = self._client
+        if client is None:
+            return self._last_unknown_types
+        return client.unknown_types
 
     def start(
         self,
@@ -254,6 +289,8 @@ class RemotePlaySource:
         self._last_action_seq = -1
         self._sent_at.clear()
         self._using_fallback = False
+        self._last_dropped = 0
+        self._last_unknown_types = 0
 
         caught: Exception | None = None
         try:
@@ -263,6 +300,8 @@ class RemotePlaySource:
             self._client = None
             caught = exc
 
+        # Re-raise outside the except block on purpose: Python would otherwise
+        # chain the original exception, whose message may embed the URL or token.
         if caught is not None:
             if self.fallback is not None:
                 self._enter_fallback(caught)
@@ -306,6 +345,7 @@ class RemotePlaySource:
                 consent_training=self.consent_training,
             )
             messages = self._drain_until_reply(int(seq))
+            self._observe_decoder_counters()
             now = time.monotonic()
             # Actions for the frame just sent (or the previous one) are still
             # fresh; anything older than the last completed frame is stale.
@@ -323,7 +363,7 @@ class RemotePlaySource:
                     f"no remote message for {now - self._last_message_at:.1f}s",
                 )
 
-            if not bool(getattr(self._client, "connected", False)):
+            if self._client is None or not self._client.connected:
                 raise ConnectionError("remote play source disconnected")
             return action
         except Exception as exc:
@@ -385,26 +425,22 @@ class RemotePlaySource:
             from clashnet.client import Client
         except ImportError as exc:
             raise RemotePlaySourceUnavailableError(
-                "remote play requires the optional 'clashnet' package; "
-                "install the remote extra, e.g. pip install 'pyclashbot[remote]'",
+                f"remote play requires the optional 'clashnet' package. {_TYPED_CLIENT_REQUIREMENT}",
             ) from exc
 
         self._ensure_websockets_available()
         self._ensure_typed_client_api(Client)
-        return cast(
-            "CnPClient",
-            Client(
-                self.url,
-                session_id=self.session_id,
-                consent_training=self.consent_training,
-                client_name=self.client_name,
-                client_version=self.client_version,
-                connect_timeout=self.connect_timeout,
-                request_timeout=self.request_timeout,
-                headers=self._auth_headers(),
-                hello_metadata=dict(self.hello_metadata),
-                model_version=self.model_version,
-            ),
+        return Client(
+            self.url,
+            session_id=self.session_id,
+            consent_training=self.consent_training,
+            client_name=self.client_name,
+            client_version=self.client_version,
+            connect_timeout=self.connect_timeout,
+            request_timeout=self.request_timeout,
+            headers=self._auth_headers(),
+            hello_metadata=dict(self.hello_metadata),
+            model_version=self.model_version,
         )
 
     @staticmethod
@@ -422,21 +458,18 @@ class RemotePlaySource:
     def _ensure_typed_client_api(client_type: type[object]) -> None:
         """Fail clearly when the installed ``clashnet`` predates typed decoding.
 
-        The pinned ``remote`` extra can lag the library while the upstream
-        release is unpublished; a stale install must explain itself instead of
-        raising ``TypeError`` for the new constructor keywords.
+        The pinned ``remote`` extra is stale for this branch; a stale install
+        must explain itself instead of raising ``TypeError`` for the new
+        constructor keywords.
         """
         if importlib.util.find_spec("clashnet.decode") is None:
-            raise RemotePlaySourceUnavailableError(
-                "remote play requires clashnet >= 0.3 (typed decoding); "
-                "reinstall the remote extra, e.g. pip install 'pyclashbot[remote]'",
-            )
+            raise RemotePlaySourceUnavailableError(_TYPED_CLIENT_REQUIREMENT)
         parameters = inspect.signature(client_type.__init__).parameters
         missing = sorted({"headers", "hello_metadata", "model_version"} - parameters.keys())
+        missing.extend(name for name in ("dropped", "unknown_types") if not hasattr(client_type, name))
         if missing:
             raise RemotePlaySourceUnavailableError(
-                f"remote play requires clashnet >= 0.3 (Client is missing {', '.join(missing)}); "
-                "reinstall the remote extra, e.g. pip install 'pyclashbot[remote]'",
+                f"{_TYPED_CLIENT_REQUIREMENT} (Client is missing {', '.join(missing)})",
             )
 
     def _auth_headers(self) -> dict[str, str]:
@@ -516,8 +549,15 @@ class RemotePlaySource:
                 play = message.get("play")
                 if play is None:
                     continue
-                action = self._action_from_play(play, seq, playable=message.get("playable"))
-                if action is not None:
+                action = self._action_from_play(
+                    play,
+                    seq,
+                    playable=message.get("playable"),
+                    envelope_model=message.get("model"),
+                )
+                # The accepted window is two frames wide, so a late reply for the
+                # previous frame can arrive after the current one. Keep the freshest.
+                if action is not None and (selected is None or seq > selected.seq):
                     selected = action
         if selected is not None:
             self._last_action_seq = max(self._last_action_seq, selected.seq)
@@ -529,10 +569,13 @@ class RemotePlaySource:
         seq: int,
         *,
         playable: PlayableMask | None = None,
+        envelope_model: ModelInfo | None = None,
     ) -> PlayAction | None:
-        kind = play.get("type")
+        kind = play["type"]
         source = play.get("source") or self.id
-        model = play.get("model")
+        # The documented envelope form puts model identity on the play message;
+        # an in-play model (older servers) wins when both are present.
+        model = play.get("model") or envelope_model
         card = play.get("card")
 
         if kind == "none":
@@ -569,17 +612,15 @@ class RemotePlaySource:
 
     @staticmethod
     def _slot_is_playable(slot: int, playable: PlayableMask | None) -> bool:
-        """Validate a deploy slot against the envelope's ``playable`` field.
+        """Validate a deploy slot against the canonical 4-slot ``playable`` mask.
 
-        ``playable`` may be a boolean mask (``[true, false, true, false]``) or a
-        list of slot indices (``[0, 1, 3]``). ``None`` means the server did not
-        send the field, so the client falls back to its own check.
+        The decoder emits a 4-bool tuple (or omits the field); callers validate
+        ``0 <= slot <= 3`` first. ``None`` means the server did not send the
+        field, so the client falls back to its own check.
         """
         if playable is None:
             return True
-        if all(isinstance(entry, bool) for entry in playable):
-            return slot < len(playable) and bool(playable[slot])
-        return slot in [entry for entry in playable if isinstance(entry, int) and not isinstance(entry, bool)]
+        return playable[slot]
 
     @staticmethod
     def _coords(play: DecodedPlay, *, deploy: bool = False) -> tuple[int, int] | None:
@@ -616,9 +657,32 @@ class RemotePlaySource:
         game_s: float,
     ) -> PlayAction | None:
         if self.fallback is None:
+            # Called outside the except block on purpose: raising here attaches no
+            # __context__/__cause__, so an original exception that embeds the URL
+            # or token is never chained onto the user-visible error.
             raise RemotePlaySourceError(f"remote play failed: {self._redact(str(exc))}")
         self._enter_fallback(exc)
         return self.fallback.step(frame_bgr, seq, game_s)
+
+    def _observe_decoder_counters(self) -> None:
+        """Log decoder counters once per increase; messages are redacted."""
+        client = self._client
+        if client is None:
+            return
+        dropped = int(client.dropped)
+        if dropped > self._last_dropped:
+            self._log(
+                f"the server sent {dropped - self._last_dropped} undecodable messages",
+                level=logging.WARNING,
+            )
+            self._last_dropped = dropped
+        unknown = int(client.unknown_types)
+        if unknown > self._last_unknown_types:
+            self._log(
+                f"the server sent {unknown - self._last_unknown_types} messages of unknown type",
+                level=logging.DEBUG,
+            )
+            self._last_unknown_types = unknown
 
     def _enter_fallback(self, exc: Exception) -> None:
         if self._using_fallback:
@@ -648,9 +712,9 @@ class RemotePlaySource:
             except Exception as exc:
                 _log.debug("error closing remote play client:\n%s", self._format_exception(exc))
 
-    def _log(self, message: str) -> None:
+    def _log(self, message: str, *, level: int = logging.INFO) -> None:
         message = self._redact(message)
-        _log.info(message)
+        _log.log(level, message)
         logger = self._logger
         if logger is None:
             return

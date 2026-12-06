@@ -6,6 +6,9 @@ so they need neither a live server nor the optional ``clashnet`` dependency.
 
 from __future__ import annotations
 
+import inspect
+import json
+import logging
 import sys
 import time
 from typing import TYPE_CHECKING, cast
@@ -34,7 +37,19 @@ from tests.play_sources.fakes import (
 )
 
 if TYPE_CHECKING:
-    from clashnet.decode import DecodedPlay, DecodedServerMessage
+    from clashnet.decode import DecodedPlay, DecodedPlayMessage, DecodedServerMessage, ModelInfo
+
+
+def test_installed_clashnet_exposes_the_typed_api():
+    pytest.importorskip("clashnet")
+    import clashnet.client
+    import clashnet.decode
+
+    assert callable(clashnet.decode.decode_server_message)
+    parameters = inspect.signature(clashnet.client.Client.__init__).parameters
+    assert {"headers", "hello_metadata", "model_version"} <= parameters.keys()
+    assert hasattr(clashnet.client.Client, "dropped")
+    assert hasattr(clashnet.client.Client, "unknown_types")
 
 
 def test_remote_hello_frame_and_deploy_action():
@@ -195,11 +210,11 @@ def test_remote_ignores_stale_error_but_raises_current_error():
 @pytest.mark.parametrize(
     ("playable", "slot", "expected"),
     [
-        ([True, False, True, False], 2, "deploy"),
-        ([True, False, True, False], 1, "none"),
-        ([0, 2, 3], 2, "deploy"),
-        ([0, 2, 3], 1, "none"),
-        ([], 0, "none"),
+        ((True, False, True, False), 2, "deploy"),
+        ((True, False, True, False), 1, "none"),
+        ((True, False, True, True), 2, "deploy"),
+        ((True, False, True, True), 1, "none"),
+        ((False, False, False, False), 0, "none"),
     ],
 )
 def test_remote_respects_playable(playable, slot, expected):
@@ -243,7 +258,10 @@ def test_remote_clamps_stale_after_to_one_frame():
 
 
 def test_decoded_builders_match_upstream_decoder():
-    decode = pytest.importorskip("clashnet.decode")
+    pytest.importorskip("clashnet")
+    import clashnet.decode
+
+    decode = clashnet.decode
 
     raw_play = {
         "v": "0.1",
@@ -273,7 +291,7 @@ def test_decoded_builders_match_upstream_decoder():
             "source": "remote-policy",
             "model": {"id": "policy", "version": "2026-07"},
         },
-        playable=[True, False, True, False],
+        playable=(True, False, True, False),
     )
     assert expected_play == decode.decode_server_message(raw_play)
 
@@ -287,12 +305,268 @@ def test_decoded_builders_match_upstream_decoder():
     expected_slot_indices = decoded_play(
         5,
         {"type": "deploy", "slot": 1, "xy_norm": (0.25, 0.75), "game_s": 2.0},
-        playable=[0, 2, 3],
+        playable=(True, False, True, True),
     )
     assert expected_slot_indices == decode.decode_server_message(raw_slot_indices)
 
+    raw_envelope_model = {
+        "v": "0.1",
+        "type": "play",
+        "seq": 6,
+        "play": {"type": "deploy", "slot": 1, "xy_px": [1, 2], "game_s": 1},
+        "model": {"id": "policy", "name": "Policy", "version": "2026-10", "ignored": 1},
+    }
+    expected_envelope_model = decoded_play(
+        6,
+        {"type": "deploy", "slot": 1, "xy_px": (1.0, 2.0), "game_s": 1.0},
+        model={"id": "policy", "name": "Policy", "version": "2026-10"},
+    )
+    assert expected_envelope_model == decode.decode_server_message(raw_envelope_model)
+
     raw_error = {"v": "0.1", "type": "error", "seq": 4, "error": {"code": "bad_image", "message": "too dark"}}
     assert decoded_error(4, "bad_image", "too dark") == decode.decode_server_message(raw_error)
+
+
+def test_remote_consumes_real_decoder_output_end_to_end():
+    pytest.importorskip("clashnet")
+    import clashnet.decode
+
+    wire = (
+        '{"v":"0.1","type":"play","seq":1,"play":{"type":"deploy","slot":2,'
+        '"card":"Hog Rider","xy_px":[212,410],"game_s":3.0,'
+        '"model":{"id":"policy","version":"2026-07"}},"playable":[true,false,true,false]}'
+    )
+    decoded = clashnet.decode.decode_server_message(json.loads(wire))
+    assert decoded is not None
+
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [decoded]
+
+    action = source.step(frame(), 1, 3.0)
+
+    assert action is not None
+    assert (action.kind, action.slot, action.x, action.y, action.seq) == ("deploy", 2, 212, 410, 1)
+    assert action.card == "Hog Rider"
+    assert action.model == {"id": "policy", "version": "2026-07"}
+    source.close()
+
+
+def test_wrong_length_playable_mask_is_omitted_by_decoder_and_bot_deploys():
+    pytest.importorskip("clashnet")
+    import clashnet.decode
+
+    decoded = clashnet.decode.decode_server_message(
+        {
+            "type": "play",
+            "seq": 1,
+            "play": {"type": "deploy", "slot": 0, "xy_px": [100, 200], "game_s": 1.0},
+            "playable": [True, False, True],
+        },
+    )
+    assert decoded is not None
+    message = cast("DecodedPlayMessage", decoded)
+    assert "playable" not in message
+
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [message]
+
+    action = source.step(frame(), 1, 1.0)
+
+    assert action is not None
+    assert action.kind == "deploy"
+    source.close()
+
+
+def test_remote_selects_freshest_action_regardless_of_arrival_order():
+    fresh: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 2.0}
+    older: DecodedPlay = {"type": "deploy", "slot": 1, "xy_px": (33.0, 44.0), "game_s": 1.0}
+
+    for order in ((2, 1), (1, 2)):
+        client = FakeClient()
+        source = make_remote_source(client)
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+        client.messages = [decoded_play(seq, fresh if seq == 2 else older) for seq in order]
+
+        action = source.step(frame(), 2, 2.0)
+
+        assert action is not None
+        assert action.seq == 2
+        assert action.slot == 0
+        assert source._last_action_seq == 2
+        source.close()
+
+
+def test_remote_uses_envelope_level_model():
+    envelope_model: ModelInfo = {"id": "envelope-policy", "name": "policy", "version": "2026-08"}
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [
+        decoded_play(
+            1,
+            {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0},
+            model=envelope_model,
+        ),
+    ]
+
+    action = source.step(frame(), 1, 1.0)
+
+    assert action is not None
+    assert action.model == envelope_model
+    source.close()
+
+
+def test_remote_play_object_model_wins_over_envelope_model():
+    source = RemotePlaySource("wss://example.invalid/cnp")
+    play: DecodedPlay = {
+        "type": "deploy",
+        "slot": 0,
+        "xy_px": (11.0, 22.0),
+        "game_s": 1.0,
+        "model": {"id": "play-policy", "version": "2026-09"},
+    }
+
+    action = source._action_from_play(play, 1, envelope_model={"id": "envelope-policy"})
+
+    assert action is not None
+    assert action.model == {"id": "play-policy", "version": "2026-09"}
+
+
+def test_remote_model_is_none_when_neither_source_provides_one():
+    source = RemotePlaySource("wss://example.invalid/cnp")
+    play: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0}
+
+    action = source._action_from_play(play, 1)
+
+    assert action is not None
+    assert action.model is None
+
+
+@pytest.mark.parametrize(
+    ("play", "accepted"),
+    [
+        ({"type": "deploy", "slot": 4, "xy_px": (100.0, 200.0), "game_s": 1.0}, False),
+        ({"type": "deploy", "slot": -1, "xy_px": (100.0, 200.0), "game_s": 1.0}, False),
+        ({"type": "deploy", "slot": 2, "game_s": 1.0}, False),
+        ({"type": "deploy", "slot": 2, "xy_px": (100.0, 200.0), "game_s": 1.0}, True),
+    ],
+)
+def test_remote_rejects_deploy_with_out_of_range_slot_or_missing_coords(play, accepted):
+    source = RemotePlaySource("wss://example.invalid/cnp")
+
+    action = source._action_from_play(cast("DecodedPlay", play), 1)
+
+    if accepted:
+        assert action is not None
+        assert action.kind == "deploy"
+    else:
+        assert action is None
+
+
+def test_remote_prunes_sent_at_and_a_pruned_seq_is_unknown():
+    source = RemotePlaySource("wss://example.invalid/cnp")
+    now = time.monotonic()
+    source._latest_seq = 100
+    source._sent_at = dict.fromkeys(range(1, 101), now - 10.0)
+
+    source._prune_sent_at()
+
+    assert set(source._sent_at) == set(range(84, 101))
+    play: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0}
+    action = source._select_action(
+        [decoded_play(50, play)],
+        latest_seq=50,
+        latest_sent_seq=50,
+        now=now,
+    )
+    assert action is not None
+    assert action.seq == 50
+
+
+def test_remote_response_timeout_raises_without_fallback():
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    source._last_message_at = time.monotonic() - source.response_timeout_s - 1.0
+
+    with pytest.raises(RemotePlaySourceError, match="remote play failed"):
+        source.step(frame(), 1, 1.0)
+
+    source.close()
+
+
+def test_remote_response_timeout_hands_over_to_fallback(monkeypatch):
+    monkeypatch.setattr(
+        HeuristicPlaySource,
+        "step",
+        lambda self, frame_bgr, seq, game_s: PlayAction(kind="none", seq=seq, source="heuristic"),
+    )
+    client = FakeClient()
+    source = make_remote_source(client, fallback_enabled=True)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    source._last_message_at = time.monotonic() - source.response_timeout_s - 1.0
+
+    action = source.step(frame(), 1, 1.0)
+
+    assert source.using_fallback
+    assert action is not None
+    assert action.source == "heuristic"
+    source.close()
+
+
+def test_remote_warns_once_when_decoder_dropped_count_increases(caplog):
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [decoded_play(1, {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0})]
+    client.mark_dropped(2)
+
+    with caplog.at_level(logging.WARNING):
+        action = source.step(frame(), 1, 1.0)
+        source.step(frame(), 2, 1.1)
+
+    assert action is not None
+    assert action.seq == 1
+    assert source.dropped == 2
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING and "undecodable" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    source.close()
+
+
+def test_remote_unknown_type_count_logs_debug_without_warning(caplog):
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.mark_unknown_types(3)
+
+    with caplog.at_level(logging.DEBUG):
+        assert source.step(frame(), 1, 1.0) is None
+
+    assert source.unknown_types == 3
+    assert not [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert any(record.levelno == logging.DEBUG and "unknown type" in record.getMessage() for record in caplog.records)
+    source.close()
+
+
+@pytest.mark.parametrize("want", [("state",), ()])
+def test_remote_rejects_want_without_play(want):
+    with pytest.raises(ValueError, match="play"):
+        RemotePlaySource("wss://example.invalid/cnp", want=want)
+
+
+@pytest.mark.parametrize("want", [("play",), ("state", "play")])
+def test_remote_accepts_want_with_play(want):
+    source = RemotePlaySource("wss://example.invalid/cnp", want=want)
+
+    assert source.want == want
 
 
 def test_remote_ability_action():
@@ -430,8 +704,11 @@ def test_remote_missing_optional_dependency_has_clear_error(monkeypatch):
 
 
 def test_remote_stale_clashnet_without_typed_client_api_has_clear_error(monkeypatch):
-    pytest.importorskip("clashnet.decode")
+    pytest.importorskip("clashnet")
     import clashnet.client
+    import clashnet.decode
+
+    assert callable(clashnet.decode.decode_server_message)
 
     class _StaleClient:
         def __init__(self, url: str) -> None:

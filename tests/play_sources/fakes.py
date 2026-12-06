@@ -21,13 +21,15 @@ from pyclashbot.bot.play_sources import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from clashnet.decode import (
         DecodedErrorMessage,
         DecodedPlay,
         DecodedPlayMessage,
         DecodedServerMessage,
+        ModelInfo,
+        PlayableMask,
     )
     from clashnet.types import Capabilities
 
@@ -38,7 +40,7 @@ class SentFrame(TypedDict):
     seq: int
     image_format: str
     frame_ts: int
-    want: tuple[Literal["state", "play"], ...]
+    want: Sequence[Literal["state", "play"]]
     consent_training: bool | None
 
 
@@ -52,19 +54,39 @@ class FakeClient:
         fail_on_send: Exception | None = None,
         fail_on_drain: Exception | None = None,
     ) -> None:
-        self.connected = False
+        self._connected = False
         self.hello_ack: dict[str, object] | None = None
         self.frames: list[tuple[bytes, SentFrame]] = []
         self.messages: list[DecodedServerMessage] = []
+        self._dropped = 0
+        self._unknown_types = 0
         self.fail_on_connect = fail_on_connect
         self.fail_on_send = fail_on_send
         self.fail_on_drain = fail_on_drain
         self.closed = False
 
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    @property
+    def dropped(self) -> int:
+        return self._dropped
+
+    @property
+    def unknown_types(self) -> int:
+        return self._unknown_types
+
+    def mark_dropped(self, count: int = 1) -> None:
+        self._dropped = count
+
+    def mark_unknown_types(self, count: int = 1) -> None:
+        self._unknown_types = count
+
     def connect(self) -> Capabilities | None:
         if self.fail_on_connect is not None:
             raise self.fail_on_connect
-        self.connected = True
+        self._connected = True
         self.hello_ack = {
             "vision": True,
             "play": True,
@@ -82,7 +104,7 @@ class FakeClient:
         seq: int,
         image_format: str,
         frame_ts: int,
-        want: tuple[Literal["state", "play"], ...],
+        want: Sequence[Literal["state", "play"]],
         consent_training: bool | None,
     ) -> None:
         if self.fail_on_send is not None:
@@ -110,7 +132,7 @@ class FakeClient:
         return messages
 
     def close(self) -> None:
-        self.connected = False
+        self._connected = False
         self.closed = True
 
 
@@ -171,11 +193,14 @@ class Emulator:
 def decoded_play(
     seq: int,
     play: Mapping[str, object] | None,
-    playable: list[bool] | list[int] | None = None,
+    playable: PlayableMask | None = None,
+    model: ModelInfo | None = None,
 ) -> DecodedPlayMessage:
     """Build a decoded ``play`` message, the shape ``clashnet.decode`` emits.
 
-    ``play=None`` models a valid ``play: null`` envelope (contract §4.2).
+    ``playable`` is the canonical 4-bool tuple. ``play=None`` models a valid
+    ``play: null`` envelope (contract §4.2). ``model`` is the envelope-level
+    model identity.
     """
     message = cast(
         "DecodedPlayMessage",
@@ -183,6 +208,8 @@ def decoded_play(
     )
     if playable is not None:
         message["playable"] = playable
+    if model is not None:
+        message["model"] = model
     return message
 
 
