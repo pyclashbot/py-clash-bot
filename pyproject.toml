@@ -148,7 +148,33 @@ ignore = [
 "pyclashbot/utils/versioning.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
 "pyclashbot/*.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
 "scripts/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
-"tests/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+# Legacy test baseline. The ratchet intentionally covers tests/play_sources/**
+# and tests/test_remote_play_settings.py (and pyclashbot/utils/redaction.py, which
+# was never in this exempt list); every other test file keeps the old baseline.
+"tests/__init__.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/_emulator_support.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/conftest.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_adb_command_build.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_arena_coords.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_battle_detection_fresh_account.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_battle_result.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_card_fingerprint_bgr.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_deck_readiness_guard.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_emuctl_adapter.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_emulator_resolution.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_emulator_setup_failfast.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_fight_loop_card_history.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_fight_pack_recorder.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_headless.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_recording_archiver.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_recordings_path.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_state_detect_reuse.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_stats_flush.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_subprocess_run.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/test_worker_stop.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/clash_royale/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/fixtures/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+
 # Pre-existing baseline for rules introduced by newer ruff releases.
 "pyclashbot/bot/clan_chat_state.py" = ["RUF059"]
 "pyclashbot/interface/ui.py" = ["ANN", "B", "SIM", "RET", "FA", "TC", "RUF059"]
@@ -163,6 +189,13 @@ python-version = "3.12"
 [tool.ty.analysis]
 # Build-time deps used by scripts/ live in the `build` dependency group
 # (platform-gated), which isn't installed in the default dev venv.
+# `clashnet.**` is required today because the default dev/type-check environment
+# does not install the optional `remote` extra, and the pinned extra is still
+# clash-net-lib 0.2.0 (no `clashnet.decode`). Delete this entry once the `remote`
+# extra pins clash-net-lib >= 0.3 AND the type-check environment installs
+# `--extra remote`. While it is present, ty passes identically whether or not
+# clashnet is installed, so a CI type-check without the extra gives no assurance
+# about the seam.
 allowed-unresolved-imports = ["cx_Freeze", "PyInstaller.**", "requests", "emuctl", "clashnet.**", "websockets.**"]
 
 [tool.ty.rules]

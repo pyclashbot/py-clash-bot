@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import numpy as np
+from typing import TYPE_CHECKING
 
 from pyclashbot.bot import fight
 from pyclashbot.bot.play_sources import (
@@ -12,10 +12,14 @@ from pyclashbot.bot.play_sources import (
 )
 from tests.play_sources.fakes import Emulator
 
+if TYPE_CHECKING:
+    import numpy as np
+    import pytest
+
 type _Event = tuple[str, str | int | tuple[int, int] | None]
 
 
-def test_fight_loop_uses_play_source_and_executes_deploy(monkeypatch):
+def test_fight_loop_uses_play_source_and_executes_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
     events: list[_Event] = []
 
     class Source:
@@ -70,7 +74,7 @@ def test_fight_loop_uses_play_source_and_executes_deploy(monkeypatch):
     assert ("close", None) in events
 
 
-def test_fight_loop_returns_false_on_play_source_error(monkeypatch):
+def test_fight_loop_returns_false_on_play_source_error(monkeypatch: pytest.MonkeyPatch) -> None:
     class Source:
         id = "failing-source"
         hz = 3.0
@@ -101,7 +105,7 @@ def test_fight_loop_returns_false_on_play_source_error(monkeypatch):
     assert fight._fight_loop(Emulator(), fight.Logger(timed=False), recording_flag=False, play_source=Source()) is False
 
 
-def test_fight_loop_finishes_recording_when_source_start_fails(monkeypatch):
+def test_fight_loop_finishes_recording_when_source_start_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     finished: list[str | None] = []
 
     class Source:
@@ -137,7 +141,7 @@ def test_fight_loop_finishes_recording_when_source_start_fails(monkeypatch):
     assert finished == [None]
 
 
-def test_fight_loop_heuristic_source_occasionally_sends_emote(monkeypatch):
+def test_fight_loop_heuristic_source_occasionally_sends_emote(monkeypatch: pytest.MonkeyPatch) -> None:
     emotes: list[str] = []
 
     class Source:
@@ -179,7 +183,7 @@ def test_fight_loop_heuristic_source_occasionally_sends_emote(monkeypatch):
     assert emotes == ["emote"]
 
 
-def test_fight_loop_without_source_uses_default_source(monkeypatch):
+def test_fight_loop_without_source_uses_default_source(monkeypatch: pytest.MonkeyPatch) -> None:
     used: list[str] = []
 
     class Source:

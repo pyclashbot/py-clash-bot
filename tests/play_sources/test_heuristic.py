@@ -22,12 +22,12 @@ from tests.play_sources.fakes import (
 )
 
 
-def test_play_source_error_hierarchy():
+def test_play_source_error_hierarchy() -> None:
     assert issubclass(HeuristicPlaySourceError, PlaySourceError)
     assert issubclass(RemotePlaySourceError, PlaySourceError)
 
 
-def test_heuristic_source_default_path_works_without_clashnet(monkeypatch):
+def test_heuristic_source_default_path_works_without_clashnet(monkeypatch: pytest.MonkeyPatch) -> None:
     block_clashnet_import(monkeypatch)
     stub_heuristic_decision(monkeypatch, offset=0, cards=[2], elixir_ready=True)
     monkeypatch.setattr(heuristic, "get_play_coords_for_card", lambda *args, **kwargs: ("Hog Rider", (212, 410)))
@@ -47,7 +47,7 @@ def test_heuristic_source_default_path_works_without_clashnet(monkeypatch):
     source.close()
 
 
-def test_heuristic_source_no_available_cards_is_explicit_none(monkeypatch):
+def test_heuristic_source_no_available_cards_is_explicit_none(monkeypatch: pytest.MonkeyPatch) -> None:
     stub_heuristic_decision(monkeypatch, offset=0, cards=[], elixir_ready=True)
 
     source = started_heuristic(monkeypatch)
@@ -59,7 +59,9 @@ def test_heuristic_source_no_available_cards_is_explicit_none(monkeypatch):
     source.close()
 
 
-def test_heuristic_logs_all_per_play_status_messages(monkeypatch, caplog):
+def test_heuristic_logs_all_per_play_status_messages(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     stub_heuristic_decision(monkeypatch, offset=0, cards=[], elixir_ready=True)
 
     source = started_heuristic(monkeypatch)
@@ -83,7 +85,9 @@ def test_heuristic_logs_all_per_play_status_messages(monkeypatch, caplog):
     source.close()
 
 
-def test_heuristic_logs_failure_when_play_coordinates_are_missing(monkeypatch, caplog):
+def test_heuristic_logs_failure_when_play_coordinates_are_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     stub_heuristic_decision(monkeypatch, offset=0, cards=[2], elixir_ready=True)
     monkeypatch.setattr(heuristic, "get_play_coords_for_card", lambda *args, **kwargs: ("Hog Rider", None))
 
@@ -96,7 +100,7 @@ def test_heuristic_logs_failure_when_play_coordinates_are_missing(monkeypatch, c
     source.close()
 
 
-def test_heuristic_source_uses_phase_elixir_target(monkeypatch):
+def test_heuristic_source_uses_phase_elixir_target(monkeypatch: pytest.MonkeyPatch) -> None:
     targets: list[int] = []
     phases: list[str] = []
     stub_heuristic_decision(monkeypatch, offset=0, cards=[0], elixir_ready=True)
@@ -126,7 +130,9 @@ def test_heuristic_source_uses_phase_elixir_target(monkeypatch):
         ("Classic 2v2", 120.0, 8500, [0, 1, 2, 3], "deploy"),
     ],
 )
-def test_heuristic_respects_phase_elixir_thresholds(monkeypatch, fight_mode, game_s, offset, cards, expected):
+def test_heuristic_respects_phase_elixir_thresholds(
+    monkeypatch: pytest.MonkeyPatch, fight_mode: str, game_s: float, offset: int, cards: list[int], expected: str
+) -> None:
     stub_heuristic_decision(monkeypatch, offset=offset, cards=cards)
 
     source = started_heuristic(monkeypatch, fight_mode=fight_mode)
@@ -137,7 +143,7 @@ def test_heuristic_respects_phase_elixir_thresholds(monkeypatch, fight_mode, gam
     source.close()
 
 
-def test_heuristic_raises_after_elixir_wait_timeout(monkeypatch):
+def test_heuristic_raises_after_elixir_wait_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     stub_heuristic_decision(monkeypatch, offset=0, cards=[0])
 
     source = started_heuristic(monkeypatch)
@@ -147,7 +153,7 @@ def test_heuristic_raises_after_elixir_wait_timeout(monkeypatch):
     source.close()
 
 
-def test_heuristic_ready_elixir_plays_without_waiting_for_thresholds(monkeypatch):
+def test_heuristic_ready_elixir_plays_without_waiting_for_thresholds(monkeypatch: pytest.MonkeyPatch) -> None:
     stub_heuristic_decision(monkeypatch, offset=0, cards=[1], elixir_ready=True)
     monkeypatch.setattr(heuristic, "switch_side", lambda: pytest.fail("switch_side should not run"))
 
@@ -159,7 +165,7 @@ def test_heuristic_ready_elixir_plays_without_waiting_for_thresholds(monkeypatch
     source.close()
 
 
-def test_heuristic_selects_card_and_uses_play_coords(monkeypatch):
+def test_heuristic_selects_card_and_uses_play_coords(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[int, float]] = []
     stub_heuristic_decision(monkeypatch, offset=0, cards=[1, 3], elixir_ready=True)
     monkeypatch.setattr(heuristic, "select_card_index", lambda indices, history: 3)
@@ -189,7 +195,7 @@ def test_heuristic_selects_card_and_uses_play_coords(monkeypatch):
     source.close()
 
 
-def test_card_selection_rotates_three_card_history(monkeypatch):
+def test_card_selection_rotates_three_card_history(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(heuristic.random, "choice", lambda options: next(iter(options)))
 
     assert heuristic.select_card_index([0, 1, 2, 3], deque([0, 1, 2], maxlen=3)) == 3
