@@ -1,7 +1,10 @@
 """time module for timing functions and controling pacing"""
 
+from __future__ import annotations
+
 import random
 import time
+from typing import TYPE_CHECKING
 
 from pyclashbot.bot.account_switch import switch_account_state
 from pyclashbot.bot.battle_errors import BattleDeckIncompleteError
@@ -25,7 +28,10 @@ from pyclashbot.utils.caching import (
     get_deck_number_for_battle_mode,
     set_deck_number_for_battle_mode,
 )
-from pyclashbot.utils.logger import Logger
+
+if TYPE_CHECKING:
+    from pyclashbot.bot.play_sources import PlaySource
+    from pyclashbot.utils.logger import Logger
 
 
 def handle_state_failure(logger: Logger, state_name: str, function_name: str, error_msg: str | None = None) -> str:
@@ -260,8 +266,13 @@ def state_tree(
     job_list,
     state_history: StateHistory,
     state_order: StateOrder,
+    play_source: PlaySource | None = None,
 ) -> str:
-    """Method to handle and loop between the various states of the bot"""
+    """Method to handle and loop between the various states of the bot.
+
+    ``play_source`` is the configured decision source for fights. ``None`` keeps
+    the fight loop's default (the local heuristic).
+    """
     global mode_used_in_1v1, fight_mode_cycle_index  # noqa: PLW0602
     logger.log(f'Set the current state to "{state}"')
     logger.set_current_state(state, console=state not in QUIET_CONSOLE_STATES)
@@ -537,6 +548,7 @@ def state_tree(
                 False,
                 recording_flag=recording_flag,
                 custom_path=custom_path,
+                play_source=play_source,
             )
         except BattleDeckIncompleteError as exc:
             logger.log(f"Stopping the fight chain: {exc}")
@@ -568,6 +580,7 @@ def state_tree(
                 called_from_launching=False,
                 recording_flag=False,
                 custom_path=custom_path,
+                play_source=play_source,
             )
         except BattleDeckIncompleteError as exc:
             logger.log(f"Stopping the fight chain: {exc}")

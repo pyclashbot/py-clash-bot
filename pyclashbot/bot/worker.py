@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 import signal
 import traceback
 from multiprocessing import Process, Queue
-from multiprocessing.synchronize import Event
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
+from pyclashbot.bot.play_sources import PlaySourceConfig, PlaySourceConfigError, create_play_source
 from pyclashbot.bot.state_detect import check_if_on_clash_main_menu
 from pyclashbot.bot.states import StateHistory, StateOrder, state_tree
 from pyclashbot.emulators import EmulatorType, get_emulator_registry
@@ -11,6 +13,11 @@ from pyclashbot.emulators.base import EmulatorNotReadyError
 from pyclashbot.interface.enums import UIField
 from pyclashbot.utils.logger import ProcessLogger, attach_worker_file_logging
 from pyclashbot.utils.platform import is_macos
+
+if TYPE_CHECKING:
+    from multiprocessing.synchronize import Event
+
+    from pyclashbot.bot.play_sources import PlaySource
 
 
 class WorkerProcess(Process):
@@ -123,7 +130,18 @@ class WorkerProcess(Process):
         except Exception:
             logger.error("Failed to clean up the emulator after a setup failure")
 
-    def _run_bot_loop(self, emulator, jobs: dict[str, Any], logger: ProcessLogger) -> bool:
+    def _build_play_source(self) -> PlaySource:
+        """Build the configured fight decision source before booting the emulator."""
+        config = PlaySourceConfig.from_job_dictionary(self.jobs)
+        return create_play_source(config)
+
+    def _run_bot_loop(
+        self,
+        emulator,
+        jobs: dict[str, Any],
+        logger: ProcessLogger,
+        play_source: PlaySource | None = None,
+    ) -> bool:
         state = "start"
         state_history = StateHistory(logger)
         state_order = StateOrder()
@@ -132,7 +150,15 @@ class WorkerProcess(Process):
 
         while not self.shutdown_event.is_set():
             try:
-                new_state = state_tree(emulator, logger, state, jobs, state_history, state_order)
+                new_state = state_tree(
+                    emulator,
+                    logger,
+                    state,
+                    jobs,
+                    state_history,
+                    state_order,
+                    play_source,
+                )
 
                 # Check for restart loops
                 if new_state == "restart":
@@ -193,6 +219,13 @@ class WorkerProcess(Process):
         emulator = None
 
         try:
+            try:
+                play_source = self._build_play_source()
+            except PlaySourceConfigError as err:
+                logger.change_status(f"Invalid remote play configuration — {err}")
+                logger.error(f"Invalid remote play configuration: {err}")
+                raise SystemExit(1) from err
+
             emulator = self._setup_emulator(self.jobs, logger)
             if emulator is None:
                 raise SystemExit(1)
@@ -201,7 +234,7 @@ class WorkerProcess(Process):
                 signal.signal(signal.SIGINT, self._exit_on_signal)
                 signal.signal(signal.SIGTERM, self._exit_on_signal)
 
-            if not self._run_bot_loop(emulator, self.jobs, logger):
+            if not self._run_bot_loop(emulator, self.jobs, logger, play_source):
                 raise SystemExit(1)
         except SystemExit:
             raise

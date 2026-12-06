@@ -19,6 +19,13 @@ from pyclashbot.bot.play_sources.base import (
     PlaySource,
     encode_frame_bgr,
 )
+from pyclashbot.bot.play_sources.config import (
+    PlaySourceConfig,
+    PlaySourceConfigError,
+    create_play_source,
+    validate_play_source_config,
+    validate_remote_url,
+)
 from pyclashbot.bot.play_sources.heuristic import HeuristicPlaySource
 from pyclashbot.bot.play_sources.remote import RemotePlaySource
 from pyclashbot.bot.play_sources.types import (
@@ -55,13 +62,18 @@ __all__ = [
     "PlayKind",
     "PlayPayload",
     "PlaySource",
+    "PlaySourceConfig",
+    "PlaySourceConfigError",
     "PlaySourceError",
     "PlayableMask",
     "RemotePlaySource",
     "RemotePlaySourceError",
     "RemotePlaySourceUnavailableError",
+    "create_play_source",
     "default_play_source",
     "encode_frame_bgr",
+    "validate_play_source_config",
+    "validate_remote_url",
 ]
 
 

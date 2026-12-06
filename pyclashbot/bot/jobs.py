@@ -63,6 +63,9 @@ def make_job_dictionary(values: dict[str, Any]) -> dict[str, Any]:
         UIField.DISABLE_WIN_TRACK_TOGGLE.value: as_bool(UIField.DISABLE_WIN_TRACK_TOGGLE),
         UIField.RECORD_FIGHTS_TOGGLE.value: as_bool(UIField.RECORD_FIGHTS_TOGGLE),
         UIField.RECORDING_FOLDER_PATH.value: as_str(UIField.RECORDING_FOLDER_PATH),
+        UIField.REMOTE_PLAY_USER_TOGGLE.value: as_bool(UIField.REMOTE_PLAY_USER_TOGGLE),
+        UIField.REMOTE_PLAY_URL.value: as_str(UIField.REMOTE_PLAY_URL),
+        UIField.REMOTE_PLAY_API_KEY.value: as_str(UIField.REMOTE_PLAY_API_KEY),
     }
 
     job_dictionary["upgrade_user_toggle"] = as_bool(UIField.CARD_UPGRADE_USER_TOGGLE)
