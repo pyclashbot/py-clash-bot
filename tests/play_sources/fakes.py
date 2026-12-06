@@ -6,7 +6,6 @@ import sys
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 import numpy as np
-import pytest
 
 import pyclashbot.bot.play_sources.heuristic as heuristic
 from pyclashbot.bot import fight
@@ -23,13 +22,14 @@ from pyclashbot.bot.play_sources import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
+    import pytest
     from clashnet.decode import (
         DecodedErrorMessage,
         DecodedPlay,
         DecodedPlayMessage,
-        DecodedServerMessage,
         ModelInfo,
         PlayableMask,
+        QueuedServerMessage,
     )
     from clashnet.types import Capabilities
 
@@ -57,9 +57,10 @@ class FakeClient:
         self._connected = False
         self.hello_ack: dict[str, object] | None = None
         self.frames: list[tuple[bytes, SentFrame]] = []
-        self.messages: list[DecodedServerMessage] = []
+        self.messages: list[QueuedServerMessage] = []
         self._dropped = 0
         self._unknown_types = 0
+        self._last_drop_reason: str | None = None
         self.fail_on_connect = fail_on_connect
         self.fail_on_send = fail_on_send
         self.fail_on_drain = fail_on_drain
@@ -77,8 +78,13 @@ class FakeClient:
     def unknown_types(self) -> int:
         return self._unknown_types
 
-    def mark_dropped(self, count: int = 1) -> None:
+    @property
+    def last_drop_reason(self) -> str | None:
+        return self._last_drop_reason
+
+    def mark_dropped(self, count: int = 1, reason: str | None = None) -> None:
         self._dropped = count
+        self._last_drop_reason = reason
 
     def mark_unknown_types(self, count: int = 1) -> None:
         self._unknown_types = count
@@ -124,7 +130,7 @@ class FakeClient:
             ),
         )
 
-    def drain(self) -> list[DecodedServerMessage]:
+    def drain(self) -> list[QueuedServerMessage]:
         if self.fail_on_drain is not None:
             raise self.fail_on_drain
         messages = self.messages

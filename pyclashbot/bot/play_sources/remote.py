@@ -1,6 +1,6 @@
 """CNP-backed remote play source.
 
-:class:`RemotePlaySource` sends captured frames to a CNP v0.2 server and turns
+:class:`RemotePlaySource` sends captured frames to a CNP v0.3 server and turns
 its play messages into :class:`PlayAction` decisions, with an optional fallback
 source when the connection fails.
 """
@@ -51,9 +51,9 @@ if TYPE_CHECKING:
         DecodedErrorMessage,
         DecodedPlay,
         DecodedPlayMessage,
-        DecodedServerMessage,
         ModelInfo,
         PlayableMask,
+        QueuedServerMessage,
     )
     from clashnet.types import Capabilities, ImageFormat
 
@@ -70,6 +70,7 @@ __all__ = [
     "RemotePlaySource",
     "RemotePlaySourceError",
     "RemotePlaySourceUnavailableError",
+    "clashnet_typed_api_available",
 ]
 
 _log = logging.getLogger(__name__)
@@ -80,12 +81,55 @@ _log = logging.getLogger(__name__)
 DEFAULT_REPLY_WAIT_S = 0.2
 _REPLY_POLL_INTERVAL_S = 0.01
 
+_REQUIRED_CONTRACT_VERSION = (0, 3)
 _TYPED_CLIENT_REQUIREMENT = (
     "remote play requires clash-net-lib >= 0.3 with 'clashnet.decode' typed decoding. "
     "The pinned 'remote' extra is stale until that branch is published; for local "
     "development install the clash-net-lib worktree editable: "
     "uv pip install --no-deps -e <path-to-clash-net-lib-worktree>"
 )
+
+
+def _contract_version() -> str | None:
+    """Return the installed clash contract version without importing its transport."""
+    try:
+        from clashnet.version import CONTRACT_VERSION
+    except ImportError:
+        return None
+    return CONTRACT_VERSION
+
+
+def _contract_version_tuple(version: str) -> tuple[int, int] | None:
+    parts = version.split(".")
+    try:
+        major = int(parts[0])
+        minor = int(parts[1]) if len(parts) > 1 else 0
+    except (IndexError, ValueError):
+        return None
+    return major, minor
+
+
+def _has_typed_decode_module() -> bool:
+    """Check for ``clashnet.decode``; safe even when the package is absent."""
+    try:
+        return importlib.util.find_spec("clashnet.decode") is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+def clashnet_typed_api_available() -> bool:
+    """Report whether the installed clashnet exposes the typed 0.3 API.
+
+    Only ``clashnet.version`` is imported, so this is safe in a packaged build
+    that does not ship the optional transport.
+    """
+    version = _contract_version()
+    if version is None:
+        return False
+    parsed = _contract_version_tuple(version)
+    if parsed is None or parsed < _REQUIRED_CONTRACT_VERSION:
+        return False
+    return _has_typed_decode_module()
 
 
 class CnPClient(Protocol):
@@ -99,6 +143,9 @@ class CnPClient(Protocol):
 
     @property
     def unknown_types(self) -> int: ...
+
+    @property
+    def last_drop_reason(self) -> str | None: ...
 
     def connect(self) -> Capabilities | None: ...
 
@@ -115,13 +162,13 @@ class CnPClient(Protocol):
         consent_training: bool | None,
     ) -> None: ...
 
-    def drain(self) -> list[DecodedServerMessage]: ...
+    def drain(self) -> list[QueuedServerMessage]: ...
 
     def close(self) -> None: ...
 
 
 def _action_messages(
-    messages: list[DecodedServerMessage],
+    messages: list[QueuedServerMessage],
 ) -> list[DecodedPlayMessage | DecodedErrorMessage]:
     """Keep only the decoded messages this source maps to decisions."""
     return [
@@ -204,6 +251,14 @@ class RemotePlaySource:
                 min_stale_after_s,
             )
             stale_after_s = min_stale_after_s
+        if reply_wait_s > min_stale_after_s:
+            _log.warning(
+                "reply_wait_s=%.3fs is longer than one frame at %.1f Hz; clamping to %.3fs",
+                reply_wait_s,
+                hz,
+                min_stale_after_s,
+            )
+            reply_wait_s = min_stale_after_s
 
         self.url = url
         self._redaction_values = redaction_values_for_url(url)
@@ -232,6 +287,7 @@ class RemotePlaySource:
         self.client_factory = client_factory
 
         self._client: CnPClient | None = None
+        self._capabilities: Capabilities | None = None
         self._using_fallback = False
         self._fallback_started = False
         self._latest_seq = -1
@@ -252,6 +308,11 @@ class RemotePlaySource:
     @property
     def connected(self) -> bool:
         return self._client is not None and self._client.connected
+
+    @property
+    def capabilities(self) -> Capabilities | None:
+        """Capabilities advertised in the server's ``hello_ack``, if any."""
+        return self._capabilities
 
     @property
     def dropped(self) -> int:
@@ -289,13 +350,17 @@ class RemotePlaySource:
         self._last_action_seq = -1
         self._sent_at.clear()
         self._using_fallback = False
+        self._capabilities = None
         self._last_dropped = 0
         self._last_unknown_types = 0
 
+        capabilities: Capabilities | None = None
         caught: Exception | None = None
         try:
             client = self._build_client()
-            client.connect()
+            capabilities = client.connect()
+            if capabilities is not None and not capabilities["play"]:
+                raise RemotePlaySourceError("remote server does not advertise play support")
         except Exception as exc:
             self._client = None
             caught = exc
@@ -313,6 +378,7 @@ class RemotePlaySource:
             )
 
         self._client = client
+        self._capabilities = capabilities
         self._last_message_at = time.monotonic()
         self._log(f"Remote play source connected to {self._safe_url()}")
 
@@ -458,18 +524,26 @@ class RemotePlaySource:
     def _ensure_typed_client_api(client_type: type[object]) -> None:
         """Fail clearly when the installed ``clashnet`` predates typed decoding.
 
-        The pinned ``remote`` extra is stale for this branch; a stale install
-        must explain itself instead of raising ``TypeError`` for the new
-        constructor keywords.
+        The contract version is the primary check; structural checks catch a
+        same-version build whose client surface drifted. The message never
+        suggests downgrading and stays free of URLs/tokens.
         """
-        if importlib.util.find_spec("clashnet.decode") is None:
+        version = _contract_version()
+        parsed = _contract_version_tuple(version) if version is not None else None
+        if version is None or parsed is None or parsed < _REQUIRED_CONTRACT_VERSION:
+            installed = version or "not installed"
+            raise RemotePlaySourceUnavailableError(
+                f"{_TYPED_CLIENT_REQUIREMENT} (installed contract version: {installed})",
+            )
+        if not _has_typed_decode_module():
             raise RemotePlaySourceUnavailableError(_TYPED_CLIENT_REQUIREMENT)
         parameters = inspect.signature(client_type.__init__).parameters
         missing = sorted({"headers", "hello_metadata", "model_version"} - parameters.keys())
         missing.extend(name for name in ("dropped", "unknown_types") if not hasattr(client_type, name))
         if missing:
             raise RemotePlaySourceUnavailableError(
-                f"{_TYPED_CLIENT_REQUIREMENT} (Client is missing {', '.join(missing)})",
+                f"{_TYPED_CLIENT_REQUIREMENT} (installed contract version: {version}; "
+                f"Client is missing {', '.join(missing)})",
             )
 
     def _auth_headers(self) -> dict[str, str]:
@@ -581,8 +655,8 @@ class RemotePlaySource:
         if kind == "none":
             return PlayAction.none(seq, source=source)
 
-        coords = self._coords(play, deploy=kind == "deploy")
         if kind == "deploy":
+            coords = self._coords(play, deploy=True)
             slot = play.get("slot")
             if slot is None or not 0 <= slot <= 3 or coords is None:
                 return None
@@ -599,10 +673,12 @@ class RemotePlaySource:
                 model=model,
             )
         if kind == "ability":
+            # The fight loop triggers the ability without coordinates; computing
+            # and discarding them only invited inconsistent clamping.
             return PlayAction(
                 kind="ability",
-                x=coords[0] if coords else None,
-                y=coords[1] if coords else None,
+                x=None,
+                y=None,
                 seq=seq,
                 card=card,
                 source=source,
@@ -671,8 +747,10 @@ class RemotePlaySource:
             return
         dropped = int(client.dropped)
         if dropped > self._last_dropped:
+            reason = client.last_drop_reason
+            detail = f" ({reason})" if reason else ""
             self._log(
-                f"the server sent {dropped - self._last_dropped} undecodable messages",
+                f"the server sent {dropped - self._last_dropped} undecodable messages{detail}",
                 level=logging.WARNING,
             )
             self._last_dropped = dropped

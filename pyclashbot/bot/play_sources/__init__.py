@@ -1,7 +1,7 @@
 """Play sources for the fight loop.
 
 ``HeuristicPlaySource`` is the built-in in-process heuristic and the default
-decision source. ``RemotePlaySource`` sends frames to a CNP v0.2 server and
+decision source. ``RemotePlaySource`` sends frames to a CNP v0.3 server and
 executes its decisions, with optional fallback to another source.
 """
 
@@ -27,7 +27,7 @@ from pyclashbot.bot.play_sources.config import (
     validate_remote_url,
 )
 from pyclashbot.bot.play_sources.heuristic import HeuristicPlaySource
-from pyclashbot.bot.play_sources.remote import RemotePlaySource
+from pyclashbot.bot.play_sources.remote import RemotePlaySource, clashnet_typed_api_available
 from pyclashbot.bot.play_sources.types import (
     HeuristicPlaySourceError,
     PlayAction,
@@ -55,6 +55,7 @@ __all__ = [
     "RemotePlaySource",
     "RemotePlaySourceError",
     "RemotePlaySourceUnavailableError",
+    "clashnet_typed_api_available",
     "create_play_source",
     "default_play_source",
     "encode_frame_bgr",
