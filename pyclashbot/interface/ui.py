@@ -174,6 +174,7 @@ class PyClashBotUI(ttk.Window):
         self.remote_play_var = ttk.BooleanVar(value=False)
         self.remote_url_var = ttk.StringVar(value="")
         self.remote_api_key_var = ttk.StringVar(value="")
+        self.remote_fallback_var = ttk.BooleanVar(value=False)
         self.remote_endpoint_id_var = ttk.StringVar(value="")
         self.advanced_settings_var = ttk.BooleanVar(value=False)
         self._config_callback: Callable[[dict[str, object]], None] | None = None
@@ -267,6 +268,7 @@ class PyClashBotUI(ttk.Window):
             UIField.REMOTE_PLAY_USER_TOGGLE.value: bool(self.remote_play_var.get()),
             UIField.REMOTE_PLAY_URL.value: self.remote_url_var.get().strip(),
             UIField.REMOTE_PLAY_API_KEY.value: self.remote_api_key_var.get(),
+            UIField.REMOTE_FALLBACK_USER_TOGGLE.value: bool(self.remote_fallback_var.get()),
         }
 
     def _apply_remote_values(self, values: dict[str, object]) -> None:
@@ -276,6 +278,8 @@ class PyClashBotUI(ttk.Window):
             self.remote_url_var.set(str(values[UIField.REMOTE_PLAY_URL.value] or ""))
         if UIField.REMOTE_PLAY_API_KEY.value in values:
             self.remote_api_key_var.set(str(values[UIField.REMOTE_PLAY_API_KEY.value] or ""))
+        if UIField.REMOTE_FALLBACK_USER_TOGGLE.value in values:
+            self.remote_fallback_var.set(bool(values[UIField.REMOTE_FALLBACK_USER_TOGGLE.value]))
 
     def set_all_values(self, values: dict[str, object]) -> None:
         theme_value: str | None = None
@@ -1136,6 +1140,16 @@ class PyClashBotUI(ttk.Window):
         self._trace_variable(self.remote_api_key_var)
         self._register_config_widget(UIField.REMOTE_PLAY_API_KEY.value, self.remote_api_key_entry)
 
+        self.remote_fallback_checkbox = ttk.Checkbutton(
+            connection,
+            text="Fall back to the local heuristic when remote play fails",
+            variable=self.remote_fallback_var,
+            bootstyle="round-toggle",
+        )
+        self.remote_fallback_checkbox.pack(anchor="w", pady=(0, 6))
+        self._trace_variable(self.remote_fallback_var)
+        self._register_config_widget(UIField.REMOTE_FALLBACK_USER_TOGGLE.value, self.remote_fallback_checkbox)
+
         self.remote_feedback = ttk.Label(
             connection,
             text="",
@@ -1197,6 +1211,12 @@ class PyClashBotUI(ttk.Window):
                 entry.configure(state=state)
             except tk.TclError:
                 continue
+        fallback_checkbox = self.__dict__.get("remote_fallback_checkbox")
+        if fallback_checkbox is not None:
+            try:
+                fallback_checkbox.configure(state=state)
+            except tk.TclError:
+                pass
         self._update_remote_feedback()
 
     def _update_remote_feedback(self, *_: object) -> None:

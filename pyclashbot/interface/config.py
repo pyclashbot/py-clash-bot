@@ -275,6 +275,7 @@ USER_CONFIG_KEYS = (
         UIField.REMOTE_PLAY_USER_TOGGLE.value,
         UIField.REMOTE_PLAY_URL.value,
         UIField.REMOTE_PLAY_API_KEY.value,
+        UIField.REMOTE_FALLBACK_USER_TOGGLE.value,
     ]
 )
 

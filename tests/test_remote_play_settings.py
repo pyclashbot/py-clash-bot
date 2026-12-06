@@ -121,6 +121,7 @@ def _remote_values() -> dict[str, object]:
         UIField.REMOTE_PLAY_USER_TOGGLE.value: True,
         UIField.REMOTE_PLAY_URL.value: REMOTE_URL,
         UIField.REMOTE_PLAY_API_KEY.value: API_KEY,
+        UIField.REMOTE_FALLBACK_USER_TOGGLE.value: False,
     }
 
 
@@ -128,6 +129,7 @@ def test_remote_fields_are_persisted_and_tab_is_wired() -> None:
     assert UIField.REMOTE_PLAY_USER_TOGGLE.value in USER_CONFIG_KEYS
     assert UIField.REMOTE_PLAY_URL.value in USER_CONFIG_KEYS
     assert UIField.REMOTE_PLAY_API_KEY.value in USER_CONFIG_KEYS
+    assert UIField.REMOTE_FALLBACK_USER_TOGGLE.value in USER_CONFIG_KEYS
     assert hasattr(PyClashBotUI, "_create_remote_tab")
     assert UIField.REMOTE_PLAY_USER_TOGGLE in UIField
 
@@ -137,11 +139,13 @@ def test_remote_values_round_trip_through_ui_helpers() -> None:
     ui.remote_play_var = cast("tk.BooleanVar", _FakeVar(False))
     ui.remote_url_var = cast("tk.StringVar", _FakeVar(""))
     ui.remote_api_key_var = cast("tk.StringVar", _FakeVar(""))
+    ui.remote_fallback_var = cast("tk.BooleanVar", _FakeVar(False))
 
     assert ui._remote_values() == {
         UIField.REMOTE_PLAY_USER_TOGGLE.value: False,
         UIField.REMOTE_PLAY_URL.value: "",
         UIField.REMOTE_PLAY_API_KEY.value: "",
+        UIField.REMOTE_FALLBACK_USER_TOGGLE.value: False,
     }
 
     ui._apply_remote_values(_remote_values())
@@ -150,6 +154,7 @@ def test_remote_values_round_trip_through_ui_helpers() -> None:
         UIField.REMOTE_PLAY_USER_TOGGLE.value: True,
         UIField.REMOTE_PLAY_URL.value: REMOTE_URL,
         UIField.REMOTE_PLAY_API_KEY.value: API_KEY,
+        UIField.REMOTE_FALLBACK_USER_TOGGLE.value: False,
     }
 
 
@@ -216,6 +221,38 @@ def test_remote_feedback_reports_missing_typed_clashnet(
     configured = str(feedback.kwargs["text"])
     assert "unavailable" not in configured
     assert "configured" in configured
+
+
+def test_remote_fallback_checkbox_follows_remote_toggle_and_availability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ui = PyClashBotUI.__new__(PyClashBotUI)
+    play_var = _FakeVar(False)
+    ui.remote_play_var = cast("tk.BooleanVar", play_var)
+    ui.remote_url_var = cast("tk.StringVar", _FakeVar(REMOTE_URL))
+    ui.remote_api_key_var = cast("tk.StringVar", _FakeVar(""))
+    ui.remote_endpoint_id_var = cast("tk.StringVar", _FakeVar(""))
+    ui.remote_fallback_var = cast("tk.BooleanVar", _FakeVar(False))
+    ui.jobs_vars = cast("dict[UIField, ttk.BooleanVar]", {})
+    ui._button_state = "idle"
+    ui.remote_url_entry = cast("ttk.Entry", _FakeLabel())
+    ui.remote_api_key_entry = cast("ttk.Entry", _FakeLabel())
+    ui.remote_play_checkbox = cast("ttk.Checkbutton", _FakeLabel())
+    fallback_checkbox = _FakeLabel()
+    ui.remote_fallback_checkbox = cast("ttk.Checkbutton", fallback_checkbox)
+    ui.remote_feedback = cast("ttk.Label", _FakeLabel())
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: True)
+
+    ui._sync_remote_controls()
+    assert fallback_checkbox.kwargs["state"] == "disabled"
+
+    play_var.set(True)
+    ui._sync_remote_controls()
+    assert fallback_checkbox.kwargs["state"] == "normal"
+
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: False)
+    ui._sync_remote_controls()
+    assert fallback_checkbox.kwargs["state"] == "disabled"
 
 
 def test_settings_file_is_private_before_and_after_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -295,10 +332,12 @@ def test_remote_fallback_defaults_to_disabled() -> None:
 
 
 def test_remote_fallback_setting_reads_job_dictionary() -> None:
-    jobs = {**_remote_values(), "remote_fallback_enabled": True}
+    values = {**_remote_values(), UIField.REMOTE_FALLBACK_USER_TOGGLE.value: True}
 
+    jobs = make_job_dictionary(values)
+
+    assert jobs[UIField.REMOTE_FALLBACK_USER_TOGGLE.value] is True
     config = PlaySourceConfig.from_job_dictionary(jobs)
-
     assert config.remote_fallback_enabled is True
 
 

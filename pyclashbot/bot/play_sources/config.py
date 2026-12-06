@@ -48,9 +48,8 @@ class PlaySourceConfig:
     logs, statuses, errors, or stats.
 
     ``remote_fallback_enabled`` opts into the in-process heuristic when the
-    remote source cannot connect or fails mid-fight. The settings UI does not
-    expose this toggle yet, so the default stays ``False`` and shipped behaviour
-    is unchanged until it is wired up.
+    remote source cannot connect or fails mid-fight. The Remote tab exposes it as
+    a checkbox; the default stays ``False``.
     """
 
     remote_enabled: bool = False
@@ -66,8 +65,9 @@ class PlaySourceConfig:
             remote_enabled=bool(jobs.get(UIField.REMOTE_PLAY_USER_TOGGLE.value, False)),
             remote_url=_as_str(jobs.get(UIField.REMOTE_PLAY_URL.value)),
             remote_api_key=_as_str(jobs.get(UIField.REMOTE_PLAY_API_KEY.value)),
-            # No UIField exists for the fallback toggle yet; keep the documented default.
-            remote_fallback_enabled=bool(jobs.get("remote_fallback_enabled", False)),
+            # The fallback toggle has no dedicated UI widget wiring beyond the tab
+            # checkbox; the key value is shared with UIField.REMOTE_FALLBACK_USER_TOGGLE.
+            remote_fallback_enabled=bool(jobs.get(UIField.REMOTE_FALLBACK_USER_TOGGLE.value, False)),
             random_plays_enabled=bool(jobs.get(UIField.RANDOM_PLAYS_USER_TOGGLE.value, False)),
         )
 
