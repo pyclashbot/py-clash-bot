@@ -511,6 +511,53 @@ def test_bare_configured_host_and_port_are_redacted_in_errors_and_logs(
     fallback.close()
 
 
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "EXAMPLE.INVALID",
+        "Example.Invalid",
+        "ExAmPlE.iNvAlId",
+        "example.invalid",
+    ],
+)
+def test_bare_host_redaction_is_case_insensitive(
+    variant: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bare_message = f"connection to {variant}:8443 refused"
+    source = RemotePlaySource(
+        SECRET_URL,
+        auth_token=API_KEY,
+        client_factory=lambda *_args, **_kwargs: FakeClient(
+            fail_on_connect=RuntimeError(bare_message),
+        ),
+    )
+
+    with pytest.raises(RemotePlaySourceError) as excinfo:
+        source.start()
+
+    message = str(excinfo.value)
+    _assert_no_sensitive_url_parts(message)
+    assert variant not in message
+    assert "8443" not in message
+
+    fallback = RemotePlaySource(
+        SECRET_URL,
+        auth_token=API_KEY,
+        fallback_enabled=True,
+        client_factory=lambda *_args, **_kwargs: FakeClient(
+            fail_on_connect=RuntimeError(bare_message),
+        ),
+    )
+    with caplog.at_level("INFO"):
+        fallback.start(emulator=Emulator(), logger=Logger(stats=None, timed=False))
+
+    _assert_no_sensitive_url_parts(caplog.text)
+    assert variant not in caplog.text
+    assert "8443" not in caplog.text
+    fallback.close()
+
+
 def test_short_url_components_and_keys_do_not_corrupt_unrelated_text() -> None:
     url_source = RemotePlaySource("wss://u:p@example.invalid/a")
     assert url_source._redact("authorization failed") == "authorization failed"

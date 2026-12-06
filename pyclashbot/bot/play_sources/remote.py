@@ -12,9 +12,6 @@ import time
 import traceback
 import uuid
 from typing import TYPE_CHECKING, Literal, Protocol, cast
-from urllib.parse import unquote, urlsplit
-
-import numpy as np
 
 from pyclashbot.bot.coords import ARENA_PLAY_REGION_LTRB, clamp_to_playable
 from pyclashbot.bot.play_sources.base import (
@@ -42,16 +39,18 @@ from pyclashbot.bot.play_sources.types import (
     RemotePlaySourceUnavailableError,
 )
 from pyclashbot.utils.redaction import (
-    MIN_REDACTABLE_SECRET_LENGTH,
     REDACTED,
     endpoint_id,
     redact_secret,
     redaction_segments,
+    redaction_values_for_url,
 )
 from pyclashbot.utils.versioning import __version__
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+    import numpy as np
 
     from pyclashbot.utils.logger import Logger
 
@@ -66,7 +65,6 @@ __all__ = [
     "RemotePlaySource",
     "RemotePlaySourceError",
     "RemotePlaySourceUnavailableError",
-    "safe_display_url",
 ]
 
 _log = logging.getLogger(__name__)
@@ -76,68 +74,6 @@ _log = logging.getLogger(__name__)
 # leaving the action queued until the next one.
 DEFAULT_REPLY_WAIT_S = 0.2
 _REPLY_POLL_INTERVAL_S = 0.01
-_DEFAULT_URL_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
-
-
-def _case_variants(value: str) -> set[str]:
-    return {value, value.lower(), value.upper(), value.capitalize()}
-
-
-def safe_display_url(url: str) -> str:
-    """Return a stable redacted endpoint ID without exposing any URL component."""
-    return endpoint_id(url)
-
-
-def _sensitive_url_values(url: str) -> set[str]:
-    """Collect the configured URL and its credential-bearing components."""
-    values = {url, url.rstrip("/")}
-    try:
-        parsed = urlsplit(url)
-    except (ValueError, UnicodeError):
-        return {value for value in values if value}
-    if parsed.username is not None or parsed.password is not None:
-        userinfo = parsed.netloc.rsplit("@", 1)[0]
-        values.update({userinfo, unquote(userinfo)})
-    for component in (parsed.username, parsed.password):
-        if component is not None:
-            values.update({component, unquote(component)})
-
-    host = parsed.hostname
-    if host:
-        raw_host = parsed.netloc.rsplit("@", 1)[-1]
-        if raw_host.startswith("["):
-            bracket_end = raw_host.find("]")
-            raw_host = raw_host[: bracket_end + 1] if bracket_end != -1 else raw_host
-        elif ":" in raw_host:
-            raw_host = raw_host.rsplit(":", 1)[0]
-        try:
-            parsed_port = parsed.port
-        except ValueError:
-            parsed_port = None
-        port = parsed_port if parsed_port is not None else _DEFAULT_URL_PORTS.get(parsed.scheme.lower())
-        hostish = {parsed.netloc, host, raw_host}
-        if port is not None:
-            for candidate in (host, raw_host):
-                if ":" in candidate and not candidate.startswith("["):
-                    hostish.add(f"[{candidate}]:{port}")
-                else:
-                    hostish.add(f"{candidate}:{port}")
-        for candidate in hostish:
-            values.update(_case_variants(candidate))
-
-    if parsed.query:
-        values.add(parsed.query)
-        values.add(unquote(parsed.query))
-        for part in parsed.query.split("&"):
-            values.add(part)
-            if "=" in part:
-                query_value = part.split("=", 1)[1]
-                values.update({query_value, unquote(query_value)})
-    if parsed.fragment:
-        values.update({parsed.fragment, unquote(parsed.fragment)})
-    if parsed.path and parsed.path != "/":
-        values.update({parsed.path, unquote(parsed.path)})
-    return {value for value in values if value}
 
 
 class _Connection(Protocol):
@@ -177,16 +113,25 @@ class _ClientBase(Protocol):
     def _send(self, connection: _Connection, message: Mapping[str, object]) -> None: ...
 
 
-def _parse_coord_pair(raw: Mapping[str, object], key: str) -> tuple[float, float] | None:
+type CoordKey = Literal["xy_px", "xy_norm"]
+
+
+def _as_number(value: object) -> float | None:
+    """Return a finite-ish number from untrusted JSON, excluding booleans."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _parse_coord_pair(raw: Mapping[str, object], key: CoordKey) -> tuple[float, float] | None:
     value = raw.get(key)
     if not isinstance(value, list | tuple) or len(value) != 2:
         return None
-    first, second = value[0], value[1]
-    if isinstance(first, bool) or not isinstance(first, int | float):
+    first = _as_number(value[0])
+    second = _as_number(value[1])
+    if first is None or second is None:
         return None
-    if isinstance(second, bool) or not isinstance(second, int | float):
-        return None
-    return float(first), float(second)
+    return first, second
 
 
 def _parse_model(raw: Mapping[str, object]) -> ModelInfo | None:
@@ -351,7 +296,7 @@ class RemotePlaySource:
             stale_after_s = min_stale_after_s
 
         self.url = url
-        self._redaction_values = _sensitive_url_values(url)
+        self._redaction_values = redaction_values_for_url(url)
         self.session_id = session_id or uuid.uuid4().hex
         self.consent_training = consent_training
         self.auth_token = auth_token
@@ -507,7 +452,7 @@ class RemotePlaySource:
     # ---- internals -----------------------------------------------------
 
     def _safe_url(self) -> str:
-        return safe_display_url(self.url)
+        return endpoint_id(self.url)
 
     def _redact(self, text: str) -> str:
         try:
@@ -517,11 +462,7 @@ class RemotePlaySource:
                     redacted.append(segment.text)
                     continue
                 literal = redact_secret(segment.text, self.auth_token)
-                for value in sorted(self._redaction_values, key=len, reverse=True):
-                    if len(value) < MIN_REDACTABLE_SECRET_LENGTH:
-                        continue
-                    literal = literal.replace(value, REDACTED)
-                redacted.append(literal)
+                redacted.append(self._redaction_values.redact(literal))
             return "".join(redacted)
         except Exception:
             return REDACTED

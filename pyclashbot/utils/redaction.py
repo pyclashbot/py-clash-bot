@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from typing import NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 __all__ = [
     "MIN_REDACTABLE_SECRET_LENGTH",
     "REDACTED",
     "RedactionSegment",
+    "RedactionValues",
     "endpoint_id",
     "redact_secret",
     "redact_urls",
     "redaction_segments",
+    "redaction_values_for_url",
 ]
 
 REDACTED = "<redacted>"
@@ -38,6 +41,94 @@ class RedactionSegment(NamedTuple):
 
     is_url: bool
     text: str
+
+
+def _sorted_terms(values: set[str]) -> tuple[str, ...]:
+    return tuple(sorted((value for value in values if value), key=len, reverse=True))
+
+
+@dataclass(frozen=True, slots=True)
+class RedactionValues:
+    """URL-derived redaction terms split by matching semantics.
+
+    ``exact`` values are case-sensitive (URLs, paths, query values, userinfo).
+    ``case_insensitive`` values are host names and ``host:port`` pairs, which
+    DNS treats case-insensitively. Keeping the two sets separate avoids both
+    the old four-spelling case hack and accidental case-insensitive redaction
+    of URL paths or query values.
+    """
+
+    exact: tuple[str, ...]
+    case_insensitive: tuple[str, ...]
+
+    def redact(self, text: str) -> str:
+        for value in self.exact:
+            if len(value) >= MIN_REDACTABLE_SECRET_LENGTH:
+                text = text.replace(value, REDACTED)
+        for value in self.case_insensitive:
+            if len(value) >= MIN_REDACTABLE_SECRET_LENGTH:
+                text = re.sub(re.escape(value), REDACTED, text, flags=re.IGNORECASE)
+        return text
+
+
+def _host_terms(parsed: SplitResult) -> set[str]:
+    host = parsed.hostname
+    if not host:
+        return set()
+    raw_host = parsed.netloc.rsplit("@", 1)[-1]
+    if raw_host.startswith("["):
+        bracket_end = raw_host.find("]")
+        raw_host = raw_host[: bracket_end + 1] if bracket_end != -1 else raw_host
+    elif ":" in raw_host:
+        raw_host = raw_host.rsplit(":", 1)[0]
+    try:
+        parsed_port = parsed.port
+    except ValueError:
+        parsed_port = None
+    port = parsed_port if parsed_port is not None else _DEFAULT_PORTS.get(parsed.scheme.lower())
+    hostish = {parsed.netloc, host, raw_host}
+    if port is not None:
+        for candidate in (host, raw_host):
+            if ":" in candidate and not candidate.startswith("["):
+                hostish.add(f"[{candidate}]:{port}")
+            else:
+                hostish.add(f"{candidate}:{port}")
+    return hostish
+
+
+def _query_terms(parsed: SplitResult) -> set[str]:
+    if not parsed.query:
+        return set()
+    values = {parsed.query, unquote(parsed.query)}
+    for part in parsed.query.split("&"):
+        values.add(part)
+        if "=" in part:
+            query_value = part.split("=", 1)[1]
+            values.update({query_value, unquote(query_value)})
+    return values
+
+
+def redaction_values_for_url(url: str) -> RedactionValues:
+    """Collect URL-derived redaction terms without exposing any component."""
+    exact = {url, url.rstrip("/")}
+    try:
+        parsed = urlsplit(url)
+    except (ValueError, UnicodeError):
+        return RedactionValues(_sorted_terms(exact), ())
+
+    if parsed.username is not None or parsed.password is not None:
+        userinfo = parsed.netloc.rsplit("@", 1)[0]
+        exact.update({userinfo, unquote(userinfo)})
+    for component in (parsed.username, parsed.password):
+        if component is not None:
+            exact.update({component, unquote(component)})
+
+    exact.update(_query_terms(parsed))
+    if parsed.fragment:
+        exact.update({parsed.fragment, unquote(parsed.fragment)})
+    if parsed.path and parsed.path != "/":
+        exact.update({parsed.path, unquote(parsed.path)})
+    return RedactionValues(_sorted_terms(exact), _sorted_terms(_host_terms(parsed)))
 
 
 def endpoint_id(url: str) -> str:
