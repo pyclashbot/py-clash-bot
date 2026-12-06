@@ -22,9 +22,9 @@ __all__ = [
 
 REDACTED = "<redacted>"
 # Replacing one- or two-character values globally corrupts unrelated text (for
-# example a username of "u" would rewrite "authorization"). Shorter secrets
-# are still protected when they appear inside a configured URL or a bearer
-# header, which have their own structured redaction paths.
+# example a username of "u" would rewrite "authorization"). Shorter secrets are
+# protected only through structured paths: a configured URL or the bearer-header
+# pattern, never as bare values.
 MIN_REDACTABLE_SECRET_LENGTH = 4
 _REDACTED_URL = "<redacted-url>"
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
