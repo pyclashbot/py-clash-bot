@@ -271,6 +271,11 @@ USER_CONFIG_KEYS = (
         UIField.RECORDING_FOLDER_PATH.value,
     ]  # Data settings
     + [UIField.GP_DEVICE_SERIAL.value, UIField.BS_DEVICE_SERIAL.value]  # Device serial settings
+    + [  # Remote play settings
+        UIField.REMOTE_PLAY_USER_TOGGLE.value,
+        UIField.REMOTE_PLAY_URL.value,
+        UIField.REMOTE_PLAY_API_KEY.value,
+    ]
 )
 
 # Keys to disable when bot is running
