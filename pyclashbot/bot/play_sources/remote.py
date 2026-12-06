@@ -84,9 +84,7 @@ _REPLY_POLL_INTERVAL_S = 0.01
 _REQUIRED_CONTRACT_VERSION = (0, 3)
 _TYPED_CLIENT_REQUIREMENT = (
     "remote play requires clash-net-lib >= 0.3 with 'clashnet.decode' typed decoding. "
-    "The pinned 'remote' extra is stale until that branch is published; for local "
-    "development install the clash-net-lib worktree editable: "
-    "uv pip install --no-deps -e <path-to-clash-net-lib-worktree>"
+    "Install or upgrade the optional extra, e.g. pip install 'pyclashbot[remote]'."
 )
 
 

@@ -1,12 +1,12 @@
-# Two jobs, deliberately different:
+# Two jobs, both required:
 #
-# * offline-suite installs the dependencies users get from a plain `uv sync`
-#   today, so it validates the configuration that actually ships. It must pass.
-# * remote-extra installs the optional `remote` extra. That extra still pins
-#   clash-net-lib 0.2.0 (no `clashnet.decode`), while the code requires >= 0.3;
-#   the job is therefore informational and red until the typed-decoding branch
-#   is pushed and the pin is re-pointed (D-052). Do not hide the failure: it
-#   must stay visible in the run. Make this job required once the pin moves.
+# * offline-suite installs the dependencies users get from a plain `uv sync`,
+#   so it validates the configuration that ships without the optional extra.
+#   The clashnet-dependent tests skip here by design.
+# * remote-extra installs the optional `remote` extra, which pins
+#   clash-net-lib 0.3.0 (typed decoding) at commit d36b38e, so it validates the
+#   remote play path end to end. Re-point that pin (and this comment) when
+#   clash-net-lib publishes a 0.3.0 release.
 name: Tests
 
 on:
@@ -32,9 +32,8 @@ jobs:
         run: uv run pytest
 
   remote-extra:
-    name: Remote extra (informational; red until the 0.3 pin lands)
+    name: Remote extra (typed clashnet 0.3)
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
@@ -43,8 +42,5 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install dependencies with the remote extra
-        run: uv sync --extra remote
-
-      - name: Run tests
-        run: uv run pytest
+      - name: Run tests with the remote extra
+        run: uv run --extra remote pytest
