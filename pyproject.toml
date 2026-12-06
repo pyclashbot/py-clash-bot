@@ -54,7 +54,7 @@ build = [
 ]
 dev = [
     "pre-commit>=4.0.1,<5",
-    "ruff>=0.7.4,<0.17",
+    "ruff>=0.11.8,<0.17",
     "pytest>=9.0.3,<10",
     "ty>=0.0.49",
 ]
@@ -71,21 +71,25 @@ markers = [
 
 [tool.ruff.lint]
 select = [
+    "ANN",
+    "B",
     "C4",
+    "C90",
     "E",
     "F",
-    "W",
-    "C90",
+    "FA",
     "I",
     "INP",
     "ISC",
+    "N",
     "PGH",
     "PL",
-    "UP",
-    "N",
+    "RET",
     "RUF",
-    "TCH",
-    "ANN401",
+    "SIM",
+    "TC",
+    "UP",
+    "W",
 ]
 
 ignore = [
@@ -104,8 +108,9 @@ ignore = [
     "PLR2004",
     "PLR6301",
     "PLR6201",
+    "PLR0917",
+    "PLC0415",
     "RUF012",
-    "TCH002",
     "E402",
     "C901",
     "E501",
@@ -115,7 +120,31 @@ ignore = [
 # Baseline: pre-existing Any usage; new modules must not use Any
 "pyclashbot/emulators/emuctl.py" = ["ANN401"]
 "pyclashbot/interface/__init__.py" = ["ANN401"]
-"pyclashbot/utils/caching.py" = ["ANN401"]
+# Typing/lint ratchet: enforce ANN, bugbear, simplification, return, future-
+# annotations, and type-checking rules on new play-source/redaction code first.
+# Legacy modules keep their baseline until they are migrated in focused PRs.
+"pyclashbot/bot/*.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/detection/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/emulators/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/interface/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/caching.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/cli_config.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/discord_rpc.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/image_handler.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/__init__.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/logger.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/machine_info.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/open_folder.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/platform.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/subprocess.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/utils/versioning.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"pyclashbot/*.py" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"scripts/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+"tests/**" = ["ANN", "B", "SIM", "RET", "FA", "TC"]
+# Pre-existing baseline for rules introduced by newer ruff releases.
+"pyclashbot/bot/clan_chat_state.py" = ["RUF059"]
+"pyclashbot/interface/ui.py" = ["ANN", "B", "SIM", "RET", "FA", "TC", "RUF059"]
+"tests/clash_royale/contract/test_screenshot.py" = ["ISC004"]
 
 [tool.ruff]
 line-length = 120
@@ -127,6 +156,12 @@ python-version = "3.12"
 # Build-time deps used by scripts/ live in the `build` dependency group
 # (platform-gated), which isn't installed in the default dev venv.
 allowed-unresolved-imports = ["cx_Freeze", "PyInstaller.**", "requests", "emuctl", "clashnet.**", "websockets.**"]
+
+[tool.ty.rules]
+# Keep the new typing ratchet honest without enabling --error-on-warning yet
+# (the known Tk configure warnings are still at warn level).
+redundant-cast = "error"
+unused-ignore-comment = "error"
 
 # ttkbootstrap >=1.18 ships stubs covering bootstyle= on its widgets, but calls
 # through tkinter base types (e.g. Misc.configure(foreground=...)) still hit

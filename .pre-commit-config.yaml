@@ -25,7 +25,7 @@ repos:
       - id: validate-pyproject
         files: pyproject.toml
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.11.8
+    rev: v0.16.10
     hooks:
       - id: ruff-format
       - id: ruff
