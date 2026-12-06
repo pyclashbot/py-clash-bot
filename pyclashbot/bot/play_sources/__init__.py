@@ -32,8 +32,10 @@ from pyclashbot.bot.play_sources.types import (
     HeuristicPlaySourceError,
     PlayAction,
     PlaySourceError,
+    RemotePlaySourceAuthError,
     RemotePlaySourceError,
     RemotePlaySourceUnavailableError,
+    RemotePlaySourceUpstreamError,
 )
 
 __all__ = [
@@ -53,8 +55,10 @@ __all__ = [
     "PlaySourceConfigError",
     "PlaySourceError",
     "RemotePlaySource",
+    "RemotePlaySourceAuthError",
     "RemotePlaySourceError",
     "RemotePlaySourceUnavailableError",
+    "RemotePlaySourceUpstreamError",
     "clashnet_typed_api_available",
     "create_play_source",
     "default_play_source",
