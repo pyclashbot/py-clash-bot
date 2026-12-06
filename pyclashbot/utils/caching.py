@@ -4,7 +4,8 @@ import json
 import pickle
 import threading
 from io import UnsupportedOperation
-from os import makedirs, remove
+from os import chmod, makedirs, remove
+from os import name as os_name
 from os.path import exists, join
 from typing import Any
 
@@ -35,6 +36,10 @@ class FileCache:
                     file_data = {}
                 file_data |= data
                 json.dump(file_data, this_file, indent=4)
+                this_file.flush()
+                if os_name == "posix":
+                    # The settings file may hold a remote-play API key in plain text.
+                    chmod(file_path, 0o600)
                 return file_data
 
     def load_data(self):
