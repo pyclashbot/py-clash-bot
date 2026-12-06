@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import deque
 
 import pytest
@@ -55,6 +56,43 @@ def test_heuristic_source_no_available_cards_is_explicit_none(monkeypatch):
     assert action is not None
     assert action.kind == "none"
     assert action.seq == 3
+    source.close()
+
+
+def test_heuristic_logs_all_per_play_status_messages(monkeypatch, caplog):
+    stub_heuristic_decision(monkeypatch, offset=0, cards=[], elixir_ready=True)
+
+    source = started_heuristic(monkeypatch)
+    with caplog.at_level(logging.INFO):
+        failed = source.step(frame(), 1, 8.0)
+        stub_heuristic_decision(monkeypatch, offset=0, cards=[2], elixir_ready=True)
+        monkeypatch.setattr(heuristic, "get_play_coords_for_card", lambda *args, **kwargs: ("Hog Rider", (212, 410)))
+        played = source.step(frame(), 2, 9.0)
+
+    assert failed is not None and failed.kind == "none"
+    assert played is not None and played.kind == "deploy"
+    for message in (
+        "Looking at which cards are available",
+        "These cards are available",
+        "Choosing this card index",
+        "Calculated play for",
+        "Made the play",
+        "Failed to play a card",
+    ):
+        assert message in caplog.text
+    source.close()
+
+
+def test_heuristic_logs_failure_when_play_coordinates_are_missing(monkeypatch, caplog):
+    stub_heuristic_decision(monkeypatch, offset=0, cards=[2], elixir_ready=True)
+    monkeypatch.setattr(heuristic, "get_play_coords_for_card", lambda *args, **kwargs: ("Hog Rider", None))
+
+    source = started_heuristic(monkeypatch)
+    with caplog.at_level(logging.INFO):
+        action = source.step(frame(), 1, 9.0)
+
+    assert action is not None and action.kind == "none"
+    assert "Failed to play a card" in caplog.text
     source.close()
 
 

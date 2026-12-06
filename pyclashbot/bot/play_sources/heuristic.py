@@ -7,6 +7,7 @@ logic the fight loop has always used, behind the :class:`PlaySource` seam.
 from __future__ import annotations
 
 import random
+import time
 from collections import deque
 from typing import TYPE_CHECKING, Literal
 
@@ -229,18 +230,31 @@ class HeuristicPlaySource:
         # the legacy loop's per-iteration selection.
         self._reset_wait_cycle()
 
+        logger.change_status("Looking at which cards are available")
+        available_cards_start = time.time()
         card_indices = check_which_cards_are_available(emulator, check_side=True)
         if not card_indices:
+            logger.change_status("Failed to play a card")
             return PlayAction.none(seq, source=self.id)
+        logger.change_status(
+            f"These cards are available: {card_indices} ({str(time.time() - available_cards_start)[:3]}s)",
+        )
 
         card_index = select_card_index(card_indices, self._last_three_cards)
         if card_index not in self._last_three_cards:
             self._last_three_cards.append(card_index)
+        logger.change_status(f"Choosing this card index: {card_index}")
 
+        play_coords_start = time.time()
         card_id, play_coord = get_play_coords_for_card(emulator, logger, card_index, game_s)
+        logger.change_status(
+            f"Calculated play for: {card_id} at {play_coord} ({str(time.time() - play_coords_start)[:3]}s)",
+        )
         if play_coord is None:
+            logger.change_status("Failed to play a card")
             return PlayAction.none(seq, source=self.id)
 
+        logger.change_status("Made the play")
         return PlayAction(
             kind="deploy",
             slot=int(card_index),
