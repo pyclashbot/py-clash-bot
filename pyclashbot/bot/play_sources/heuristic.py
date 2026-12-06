@@ -10,8 +10,6 @@ import random
 from collections import deque
 from typing import TYPE_CHECKING, Literal
 
-import numpy as np
-
 from pyclashbot.bot.card_detection import (
     check_which_cards_are_available,
     create_default_bridge_iar,
@@ -25,6 +23,8 @@ from pyclashbot.bot.state_detect import count_elixir
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    import numpy as np
 
     from pyclashbot.bot.play_sources.base import EmulatorProtocol
     from pyclashbot.utils.logger import Logger

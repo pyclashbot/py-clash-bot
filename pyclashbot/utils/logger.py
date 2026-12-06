@@ -184,10 +184,6 @@ def _is_sensitive_job_key(key: str) -> bool:
     return any(marker in lowered for marker in _SENSITIVE_JOB_KEY_MARKERS)
 
 
-def _redacted_job_value(_value: str | int) -> str:
-    return REDACTED
-
-
 class Logger:
     """Class for logging. Allows for cross-thread, console and file logging.
 
@@ -649,7 +645,7 @@ class Logger:
 
         for key, value in job_dictionary.items():
             if _is_sensitive_job_key(key):
-                logged_value = _redacted_job_value(value)
+                logged_value = REDACTED
             elif key == _REMOTE_PLAY_URL_KEY and isinstance(value, str) and value:
                 logged_value = endpoint_id(value)
             else:
