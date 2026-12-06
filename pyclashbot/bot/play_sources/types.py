@@ -1,62 +1,17 @@
 """Shared data types for the fight-loop play sources.
 
-``PlayAction`` is the decision exchanged with :class:`PlaySource`. The
-``TypedDict``s are the normalized CNP v0.2 wire objects used by the remote
-source after parsing.
+``PlayAction`` is the decision exchanged with :class:`PlaySource`. Decoded CNP
+wire messages live upstream in ``clashnet.decode``; this module only imports
+their types for annotations, so ``clashnet`` stays an optional dependency.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING
 
-type PlayKind = Literal["deploy", "none", "ability"]
-type PlayableMask = list[bool] | list[int]
-
-
-class ModelInfo(TypedDict, total=False):
-    """Model identity attached to a remote play."""
-
-    id: str
-    name: str
-    version: str
-
-
-class PlayPayload(TypedDict, total=False):
-    """The normalized ``play`` object inside a CNP ``play`` envelope."""
-
-    type: PlayKind
-    slot: int
-    card: str
-    xy_px: tuple[float, float]
-    xy_norm: tuple[float, float]
-    game_s: float
-    source: str
-    model: ModelInfo
-
-
-class PlayEnvelope(TypedDict, total=False):
-    """A normalized CNP ``play`` message."""
-
-    type: Literal["play"]
-    seq: int
-    play: PlayPayload
-    playable: PlayableMask
-
-
-class ErrorInfo(TypedDict, total=False):
-    """The ``error`` object inside a CNP ``error`` envelope."""
-
-    code: str
-    message: str
-
-
-class ErrorEnvelope(TypedDict, total=False):
-    """A normalized CNP ``error`` message."""
-
-    type: Literal["error"]
-    seq: int
-    error: ErrorInfo
+if TYPE_CHECKING:
+    from clashnet.decode import ModelInfo, PlayKind
 
 
 @dataclass(frozen=True, slots=True)

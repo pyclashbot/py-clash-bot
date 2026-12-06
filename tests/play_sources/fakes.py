@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 import numpy as np
 import pytest
@@ -15,16 +15,21 @@ from pyclashbot.bot.play_sources import (
     DEFAULT_STALE_AFTER_S,
     FRAME_H,
     FRAME_W,
-    ErrorEnvelope,
     HeuristicPlaySource,
-    PlayEnvelope,
-    PlayPayload,
     PlaySource,
     RemotePlaySource,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+    from clashnet.decode import (
+        DecodedErrorMessage,
+        DecodedPlay,
+        DecodedPlayMessage,
+        DecodedServerMessage,
+    )
+    from clashnet.types import Capabilities
 
 
 class SentFrame(TypedDict):
@@ -50,13 +55,13 @@ class FakeClient:
         self.connected = False
         self.hello_ack: dict[str, object] | None = None
         self.frames: list[tuple[bytes, SentFrame]] = []
-        self.messages: list[Mapping[str, object]] = []
+        self.messages: list[DecodedServerMessage] = []
         self.fail_on_connect = fail_on_connect
         self.fail_on_send = fail_on_send
         self.fail_on_drain = fail_on_drain
         self.closed = False
 
-    def connect(self) -> Mapping[str, object] | None:
+    def connect(self) -> Capabilities | None:
         if self.fail_on_connect is not None:
             raise self.fail_on_connect
         self.connected = True
@@ -66,7 +71,7 @@ class FakeClient:
             "actions": ["deploy", "none", "ability"],
             "state_schema": "1.1",
         }
-        return self.hello_ack
+        return cast("Capabilities", self.hello_ack)
 
     def send_frame(
         self,
@@ -97,7 +102,7 @@ class FakeClient:
             ),
         )
 
-    def drain(self) -> list[Mapping[str, object]]:
+    def drain(self) -> list[DecodedServerMessage]:
         if self.fail_on_drain is not None:
             raise self.fail_on_drain
         messages = self.messages
@@ -163,16 +168,30 @@ class Emulator:
         pass
 
 
-def play_message(seq: int, play: Mapping[str, object]) -> dict[str, object]:
-    return {"v": "0.1", "type": "play", "seq": seq, "play": dict(play)}
+def decoded_play(
+    seq: int,
+    play: Mapping[str, object] | None,
+    playable: list[bool] | list[int] | None = None,
+) -> DecodedPlayMessage:
+    """Build a decoded ``play`` message, the shape ``clashnet.decode`` emits.
+
+    ``play=None`` models a valid ``play: null`` envelope (contract §4.2).
+    """
+    message = cast(
+        "DecodedPlayMessage",
+        {"type": "play", "seq": seq, "play": cast("DecodedPlay | None", play)},
+    )
+    if playable is not None:
+        message["playable"] = playable
+    return message
 
 
-def error_envelope(seq: int, code: str, message: str) -> ErrorEnvelope:
-    return {"type": "error", "seq": seq, "error": {"code": code, "message": message}}
-
-
-def play_envelope(seq: int, play: PlayPayload) -> PlayEnvelope:
-    return {"type": "play", "seq": seq, "play": play}
+def decoded_error(seq: int, code: str, message: str) -> DecodedErrorMessage:
+    """Build a decoded ``error`` message."""
+    return cast(
+        "DecodedErrorMessage",
+        {"type": "error", "seq": seq, "error": {"code": code, "message": message}},
+    )
 
 
 def started_heuristic(

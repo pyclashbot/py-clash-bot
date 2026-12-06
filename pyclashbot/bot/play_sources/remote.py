@@ -7,11 +7,13 @@ source when the connection fails.
 
 from __future__ import annotations
 
+import importlib.util
+import inspect
 import logging
 import time
 import traceback
 import uuid
-from typing import TYPE_CHECKING, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol, TypeGuard, cast
 
 from pyclashbot.bot.coords import ARENA_PLAY_REGION_LTRB, clamp_to_playable
 from pyclashbot.bot.play_sources.base import (
@@ -28,13 +30,7 @@ from pyclashbot.bot.play_sources.base import (
 )
 from pyclashbot.bot.play_sources.heuristic import HeuristicPlaySource
 from pyclashbot.bot.play_sources.types import (
-    ErrorEnvelope,
-    ErrorInfo,
-    ModelInfo,
-    PlayableMask,
     PlayAction,
-    PlayEnvelope,
-    PlayPayload,
     RemotePlaySourceError,
     RemotePlaySourceUnavailableError,
 )
@@ -51,6 +47,14 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     import numpy as np
+    from clashnet.decode import (
+        DecodedErrorMessage,
+        DecodedPlay,
+        DecodedPlayMessage,
+        DecodedServerMessage,
+        PlayableMask,
+    )
+    from clashnet.types import Capabilities
 
     from pyclashbot.utils.logger import Logger
 
@@ -76,16 +80,12 @@ DEFAULT_REPLY_WAIT_S = 0.2
 _REPLY_POLL_INTERVAL_S = 0.01
 
 
-class _Connection(Protocol):
-    """Opaque transport connection handle."""
-
-
 class CnPClient(Protocol):
     """The parts of ``clashnet.client.Client`` this source uses."""
 
     connected: bool
 
-    def connect(self) -> Mapping[str, object] | None: ...
+    def connect(self) -> Capabilities | None: ...
 
     def send_frame(
         self,
@@ -100,139 +100,32 @@ class CnPClient(Protocol):
         consent_training: bool | None,
     ) -> None: ...
 
-    def drain(self) -> list[Mapping[str, object]]: ...
+    def drain(self) -> list[DecodedServerMessage]: ...
 
     def close(self) -> None: ...
 
 
-class _ClientBase(Protocol):
-    """Subclassable surface of the reference client used by ``_extended_client``."""
-
-    def _open(self) -> _Connection: ...
-
-    def _send(self, connection: _Connection, message: Mapping[str, object]) -> None: ...
-
-
-type CoordKey = Literal["xy_px", "xy_norm"]
-
-
-def _as_number(value: object) -> float | None:
-    """Return a finite-ish number from untrusted JSON, excluding booleans."""
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return float(value)
+def _action_messages(
+    messages: list[DecodedServerMessage],
+) -> list[DecodedPlayMessage | DecodedErrorMessage]:
+    """Keep only the decoded messages this source maps to decisions."""
+    return [
+        cast("DecodedPlayMessage | DecodedErrorMessage", message)
+        for message in messages
+        if message.get("type") in ("play", "error")
+    ]
 
 
-def _parse_coord_pair(raw: Mapping[str, object], key: CoordKey) -> tuple[float, float] | None:
-    value = raw.get(key)
-    if not isinstance(value, list | tuple) or len(value) != 2:
-        return None
-    first = _as_number(value[0])
-    second = _as_number(value[1])
-    if first is None or second is None:
-        return None
-    return first, second
+def _is_error_message(
+    message: DecodedPlayMessage | DecodedErrorMessage,
+) -> TypeGuard[DecodedErrorMessage]:
+    return message.get("type") == "error"
 
 
-def _parse_model(raw: Mapping[str, object]) -> ModelInfo | None:
-    info: ModelInfo = {}
-    model_id = raw.get("id")
-    if isinstance(model_id, str):
-        info["id"] = model_id
-    name = raw.get("name")
-    if isinstance(name, str):
-        info["name"] = name
-    version = raw.get("version")
-    if isinstance(version, str):
-        info["version"] = version
-    return info or None
-
-
-def _parse_play(raw: Mapping[str, object]) -> PlayPayload | None:
-    play: PlayPayload = {}
-    kind = raw.get("type")
-    if kind == "deploy":
-        play["type"] = "deploy"
-    elif kind == "none":
-        play["type"] = "none"
-    elif kind == "ability":
-        play["type"] = "ability"
-    else:
-        return None
-
-    slot = raw.get("slot")
-    if isinstance(slot, int) and not isinstance(slot, bool):
-        play["slot"] = slot
-    card = raw.get("card")
-    if isinstance(card, str):
-        play["card"] = card
-    source = raw.get("source")
-    if isinstance(source, str):
-        play["source"] = source
-    game_s = raw.get("game_s")
-    if isinstance(game_s, int | float) and not isinstance(game_s, bool):
-        play["game_s"] = float(game_s)
-    xy_px = _parse_coord_pair(raw, "xy_px")
-    if xy_px is not None:
-        play["xy_px"] = xy_px
-    xy_norm = _parse_coord_pair(raw, "xy_norm")
-    if xy_norm is not None:
-        play["xy_norm"] = xy_norm
-    model_raw = raw.get("model")
-    if isinstance(model_raw, dict):
-        model = _parse_model(cast("Mapping[str, object]", model_raw))
-        if model is not None:
-            play["model"] = model
-    return play
-
-
-def _parse_playable(raw: Mapping[str, object]) -> PlayableMask | None:
-    value = raw.get("playable")
-    if not isinstance(value, list):
-        return None
-    if all(isinstance(entry, bool) for entry in value):
-        return [entry for entry in value if isinstance(entry, bool)]
-    allowed = [entry for entry in value if isinstance(entry, int) and not isinstance(entry, bool)]
-    if len(allowed) != len(value):
-        return None
-    return allowed
-
-
-def _parse_message(raw: Mapping[str, object]) -> PlayEnvelope | ErrorEnvelope | None:
-    kind = raw.get("type")
-    if kind == "error":
-        error: ErrorInfo = {}
-        error_raw = raw.get("error")
-        if isinstance(error_raw, dict):
-            error_map = cast("Mapping[str, object]", error_raw)
-            code = error_map.get("code")
-            if isinstance(code, str):
-                error["code"] = code
-            message = error_map.get("message")
-            if isinstance(message, str):
-                error["message"] = message
-        envelope: ErrorEnvelope = {"type": "error", "error": error}
-        seq = raw.get("seq")
-        if isinstance(seq, int) and not isinstance(seq, bool):
-            envelope["seq"] = seq
-        return envelope
-
-    if kind != "play":
-        return None
-    seq = raw.get("seq")
-    if not isinstance(seq, int) or isinstance(seq, bool):
-        return None
-    play_raw = raw.get("play")
-    if not isinstance(play_raw, dict):
-        return None
-    play = _parse_play(cast("Mapping[str, object]", play_raw))
-    if play is None:
-        return None
-    play_envelope: PlayEnvelope = {"type": "play", "seq": seq, "play": play}
-    playable = _parse_playable(raw)
-    if playable is not None:
-        play_envelope["playable"] = playable
-    return play_envelope
+def _is_play_message(
+    message: DecodedPlayMessage | DecodedErrorMessage,
+) -> TypeGuard[DecodedPlayMessage]:
+    return message.get("type") == "play"
 
 
 class RemotePlaySource:
@@ -496,21 +389,23 @@ class RemotePlaySource:
                 "install the remote extra, e.g. pip install 'pyclashbot[remote]'",
             ) from exc
 
-        if not self.auth_token and not self.hello_metadata and not self.model_version:
-            return cast(
-                "CnPClient",
-                Client(
-                    self.url,
-                    session_id=self.session_id,
-                    consent_training=self.consent_training,
-                    client_name=self.client_name,
-                    client_version=self.client_version,
-                    connect_timeout=self.connect_timeout,
-                    request_timeout=self.request_timeout,
-                ),
-            )
         self._ensure_websockets_available()
-        return self._extended_client(Client)(self.url, **kwargs)
+        self._ensure_typed_client_api(Client)
+        return cast(
+            "CnPClient",
+            Client(
+                self.url,
+                session_id=self.session_id,
+                consent_training=self.consent_training,
+                client_name=self.client_name,
+                client_version=self.client_version,
+                connect_timeout=self.connect_timeout,
+                request_timeout=self.request_timeout,
+                headers=self._auth_headers(),
+                hello_metadata=dict(self.hello_metadata),
+                model_version=self.model_version,
+            ),
+        )
 
     @staticmethod
     def _ensure_websockets_available() -> None:
@@ -523,53 +418,26 @@ class RemotePlaySource:
                 "e.g. pip install 'pyclashbot[remote]'",
             ) from exc
 
-    def _extended_client(self, base: type[_ClientBase]) -> Callable[..., CnPClient]:
-        """Subclass the reference client to add an auth header / hello metadata."""
-        headers = self._auth_headers()
-        hello_metadata = {
-            key: value for key, value in self.hello_metadata.items() if key not in {"v", "type", "session_id", "client"}
-        }
-        model_version = self.model_version
+    @staticmethod
+    def _ensure_typed_client_api(client_type: type[object]) -> None:
+        """Fail clearly when the installed ``clashnet`` predates typed decoding.
 
-        class _ExtendedClient(base):
-            def _open(self) -> _Connection:
-                try:
-                    from websockets.sync.client import connect
-                except ImportError as exc:
-                    raise RemotePlaySourceUnavailableError(
-                        "remote play requires 'websockets'; install clash-net-lib[client]",
-                    ) from exc
-                if headers:
-                    return cast(
-                        "_Connection",
-                        connect(
-                            self.url,
-                            max_size=1 << 20,
-                            open_timeout=self.connect_timeout,
-                            additional_headers=headers,
-                        ),
-                    )
-                return cast(
-                    "_Connection",
-                    connect(
-                        self.url,
-                        max_size=1 << 20,
-                        open_timeout=self.connect_timeout,
-                    ),
-                )
-
-            def _send(self, connection: _Connection, message: Mapping[str, object]) -> None:
-                outbound = dict(message)
-                if outbound.get("type") == "hello":
-                    outbound.update(hello_metadata)
-                    client_raw = outbound.get("client")
-                    client_info = dict(client_raw) if isinstance(client_raw, dict) else {}
-                    if model_version:
-                        client_info["model_version"] = model_version
-                    outbound["client"] = client_info
-                super()._send(connection, outbound)
-
-        return cast("Callable[..., CnPClient]", _ExtendedClient)
+        The pinned ``remote`` extra can lag the library while the upstream
+        release is unpublished; a stale install must explain itself instead of
+        raising ``TypeError`` for the new constructor keywords.
+        """
+        if importlib.util.find_spec("clashnet.decode") is None:
+            raise RemotePlaySourceUnavailableError(
+                "remote play requires clashnet >= 0.3 (typed decoding); "
+                "reinstall the remote extra, e.g. pip install 'pyclashbot[remote]'",
+            )
+        parameters = inspect.signature(client_type.__init__).parameters
+        missing = sorted({"headers", "hello_metadata", "model_version"} - parameters.keys())
+        if missing:
+            raise RemotePlaySourceUnavailableError(
+                f"remote play requires clashnet >= 0.3 (Client is missing {', '.join(missing)}); "
+                "reinstall the remote extra, e.g. pip install 'pyclashbot[remote]'",
+            )
 
     def _auth_headers(self) -> dict[str, str]:
         if not self.auth_token:
@@ -578,8 +446,8 @@ class RemotePlaySource:
         value = token if " " in token else f"Bearer {token}"
         return {self.auth_header: value}
 
-    def _drain_until_reply(self, seq: int) -> list[PlayEnvelope | ErrorEnvelope]:
-        """Collect messages, waiting briefly for the reply to ``seq``.
+    def _drain_until_reply(self, seq: int) -> list[DecodedPlayMessage | DecodedErrorMessage]:
+        """Collect decoded messages, waiting briefly for the reply to ``seq``.
 
         Returns as soon as a play (or fatal error) for ``seq`` arrives, so a
         ~100 ms cloud round trip no longer costs a full fight-loop tick.
@@ -591,9 +459,9 @@ class RemotePlaySource:
 
         wait_s = self.reply_wait_s
         deadline = time.monotonic() + wait_s
-        messages: list[PlayEnvelope | ErrorEnvelope] = []
+        messages: list[DecodedPlayMessage | DecodedErrorMessage] = []
         while True:
-            messages.extend(message for raw in client.drain() if (message := _parse_message(raw)) is not None)
+            messages.extend(_action_messages(client.drain()))
             if wait_s <= 0 or any(self._is_reply_for(message, seq) for message in messages):
                 return messages
             remaining = deadline - time.monotonic()
@@ -602,7 +470,7 @@ class RemotePlaySource:
             time.sleep(min(_REPLY_POLL_INTERVAL_S, remaining))
 
     @staticmethod
-    def _is_reply_for(message: PlayEnvelope | ErrorEnvelope, seq: int) -> bool:
+    def _is_reply_for(message: DecodedPlayMessage | DecodedErrorMessage, seq: int) -> bool:
         if message.get("type") == "error":
             error_seq = message.get("seq")
             return error_seq is None or error_seq == seq
@@ -610,7 +478,7 @@ class RemotePlaySource:
 
     def _select_action(
         self,
-        messages: list[PlayEnvelope | ErrorEnvelope],
+        messages: list[DecodedPlayMessage | DecodedErrorMessage],
         *,
         latest_seq: int,
         now: float,
@@ -619,44 +487,45 @@ class RemotePlaySource:
         selected: PlayAction | None = None
         newest_sent = latest_seq if latest_sent_seq is None else max(latest_seq, latest_sent_seq)
         for message in messages:
-            if message.get("type") == "error":
+            if _is_error_message(message):
                 # Only errors for the current/newest frame are fatal; a late error
                 # for a frame we already moved past must not abort the fight.
                 error_seq = message.get("seq")
                 if error_seq is not None and error_seq < newest_sent:
                     continue
                 error = message.get("error")
-                code = error.get("code", "error") if error is not None else "error"
-                detail = error.get("message", "") if error is not None else ""
+                code = error.get("code", "error")
+                detail = error.get("message", "")
                 raise RemotePlaySourceError(f"remote error {code}: {self._redact(detail)}")
 
-            seq = message.get("seq")
-            if seq is None:
-                continue
-            # A malformed server can report a seq we have not sent yet. Accepting
-            # it would poison _last_action_seq and suppress every real action.
-            if seq > newest_sent:
-                continue
-            # Drop actions for a frame older than the newest completed frame, and
-            # never replay an action we already returned.
-            if seq < latest_seq or seq <= self._last_action_seq:
-                continue
-            sent = self._sent_at.get(seq)
-            if sent is not None and now - sent > self.stale_after_s:
-                continue
-            play = message.get("play")
-            if play is None:
-                continue
-            action = self._action_from_play(play, seq, playable=message.get("playable"))
-            if action is not None:
-                selected = action
+            if _is_play_message(message):
+                seq = message.get("seq")
+                if seq is None:
+                    continue
+                # A malformed server can report a seq we have not sent yet. Accepting
+                # it would poison _last_action_seq and suppress every real action.
+                if seq > newest_sent:
+                    continue
+                # Drop actions for a frame older than the newest completed frame, and
+                # never replay an action we already returned.
+                if seq < latest_seq or seq <= self._last_action_seq:
+                    continue
+                sent = self._sent_at.get(seq)
+                if sent is not None and now - sent > self.stale_after_s:
+                    continue
+                play = message.get("play")
+                if play is None:
+                    continue
+                action = self._action_from_play(play, seq, playable=message.get("playable"))
+                if action is not None:
+                    selected = action
         if selected is not None:
             self._last_action_seq = max(self._last_action_seq, selected.seq)
         return selected
 
     def _action_from_play(
         self,
-        play: PlayPayload,
+        play: DecodedPlay,
         seq: int,
         *,
         playable: PlayableMask | None = None,
@@ -713,7 +582,7 @@ class RemotePlaySource:
         return slot in [entry for entry in playable if isinstance(entry, int) and not isinstance(entry, bool)]
 
     @staticmethod
-    def _coords(play: PlayPayload, *, deploy: bool = False) -> tuple[int, int] | None:
+    def _coords(play: DecodedPlay, *, deploy: bool = False) -> tuple[int, int] | None:
         xy_px = play.get("xy_px")
         if xy_px is not None:
             x, y = round(xy_px[0]), round(xy_px[1])
