@@ -40,6 +40,11 @@ except locale.Error:
     pass
 
 from pyclashbot.bot.jobs import make_job_dictionary, migrate_clan_job_settings
+from pyclashbot.bot.play_sources import (
+    PlaySourceConfig,
+    PlaySourceConfigError,
+    validate_play_source_config,
+)
 from pyclashbot.bot.worker import WorkerProcess, stop_worker_process
 from pyclashbot.emulators import EmulatorType
 from pyclashbot.emulators.adb import AdbController
@@ -94,6 +99,12 @@ def start_button_event(
     if has_no_jobs_selected(job_dictionary):
         no_jobs_popup()
         logger.log("No jobs are selected!")
+        return None
+
+    try:
+        validate_play_source_config(PlaySourceConfig.from_job_dictionary(job_dictionary))
+    except PlaySourceConfigError as exc:
+        logger.change_status(f"Start cancelled: {exc}")
         return None
 
     # ADB - serial required
