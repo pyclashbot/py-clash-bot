@@ -1,4 +1,16 @@
-"""Stable, non-reversible redaction helpers for logs and errors."""
+"""Stable, non-reversible redaction helpers for logs and errors.
+
+Two layers exist and guarantee different things:
+
+* :func:`redact_urls` / :func:`redact_secret` back the global logging filter. They
+  only replace scheme-prefixed (``ws``/``wss``/``http``/``https``) URLs and the
+  ``Bearer <token>`` pattern. Bare hosts, URL paths and query strings without a
+  scheme are **not** matched by that filter.
+* :class:`RedactionValues` (built by :func:`redaction_values_for_url`) also
+  redacts bare hosts, ``host:port`` pairs and path/query values for exactly the
+  configured endpoint. ``RemotePlaySource`` applies it to every log line and
+  error it emits, so remote log lines get the stronger treatment.
+"""
 
 from __future__ import annotations
 
