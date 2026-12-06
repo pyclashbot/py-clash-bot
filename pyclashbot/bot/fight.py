@@ -525,7 +525,6 @@ def _fight_loop(
     same capture, execution, and battle-end detection loop.
     """
     source = play_source if play_source is not None else default_play_source()
-    _maybe_start_fight_recording(emulator, logger, recording_flag, fight_mode, custom_path)
     prev_cards_played = logger.get_cards_played()
     fight_start = time.time()
     hz = source.hz if source.hz > 0 else 1.0
@@ -534,8 +533,11 @@ def _fight_loop(
     battle_detection_lost_count = 0
     seq = 0
     source_started = False
+    recording_started = False
 
     try:
+        _maybe_start_fight_recording(emulator, logger, recording_flag, fight_mode, custom_path)
+        recording_started = is_recording()
         source.start(
             emulator=emulator,
             logger=logger,
@@ -576,11 +578,16 @@ def _fight_loop(
             game_s = time.time() - fight_start
             action = source.step(frame, seq, game_s)
             if action is not None:
-                _execute_play_action(emulator, logger, recording_flag, action, game_s)
+                played = _execute_play_action(emulator, logger, recording_flag, action, game_s)
+                if played and source.id == "heuristic" and random.randint(0, 9) == 1:
+                    send_emote(emulator, logger)
 
             elapsed = time.monotonic() - now
             time.sleep(max(0.0, interval - elapsed))
     except PlaySourceError as exc:
+        if recording_started:
+            # Finalize the failed fight so no live recorder / stub pack survives.
+            finish_fight_recording(None)
         logger.change_status(f"Play source ({source.id}) failed: {exc}")
         logger.log(f"Play source ({source.id}) failed: {exc}")
         return False
