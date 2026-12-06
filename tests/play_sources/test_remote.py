@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 
 from pyclashbot.bot import fight
+from pyclashbot.bot.coords import ARENA_PLAY_REGION_LTRB, PLAYABLE_PLAY_REGION_LTRB, clamp_to_playable
 from pyclashbot.bot.play_sources import (
-    DEFAULT_PLAY_REGION,
     FRAME_H,
     FRAME_W,
     HeuristicPlaySource,
@@ -150,10 +150,18 @@ def test_remote_normalized_coordinates_use_play_region():
     action = source.step(frame(), 1, 1.0)
 
     assert action is not None
-    x0, y0, x1, y1 = DEFAULT_PLAY_REGION
-    assert action.x == round(x0 + 0.5 * (x1 - x0))
-    assert action.y == round(y0 + 0.5 * (y1 - y0))
+    x0, y0, x1, y1 = ARENA_PLAY_REGION_LTRB
+    expected = clamp_to_playable((round(x0 + 0.5 * (x1 - x0)), round(y0 + 0.5 * (y1 - y0))))
+    assert (action.x, action.y) == expected
     source.close()
+
+
+def test_remote_normalized_corner_clamps_to_playable_region():
+    source = RemotePlaySource("wss://example.invalid/cnp")
+    action = source._action_from_play({"type": "deploy", "slot": 0, "xy_norm": (0.0, 0.0), "game_s": 1.0}, 1)
+
+    assert action is not None
+    assert (action.x, action.y) == (PLAYABLE_PLAY_REGION_LTRB[0], PLAYABLE_PLAY_REGION_LTRB[1])
 
 
 def test_remote_ignores_stale_error_but_raises_current_error():
@@ -211,7 +219,7 @@ def test_remote_respects_playable(playable, slot, expected):
 
 def test_remote_clamps_deploy_coords_to_play_region():
     source = RemotePlaySource("wss://example.invalid/cnp")
-    x0, y0, x1, y1 = DEFAULT_PLAY_REGION
+    x0, y0, x1, y1 = PLAYABLE_PLAY_REGION_LTRB
 
     low_play: PlayPayload = {"type": "deploy", "slot": 0, "xy_px": (-500.0, -500.0), "game_s": 1.0}
     high_play: PlayPayload = {"type": "deploy", "slot": 0, "xy_px": (9999.0, 9999.0), "game_s": 2.0}
@@ -332,6 +340,19 @@ def test_remote_drops_stale_seq():
     source.close()
 
 
+def test_remote_ignores_future_seq_without_suppressing_later_actions():
+    source = RemotePlaySource("wss://example.invalid/cnp")
+    play: PlayPayload = {"type": "deploy", "slot": 1, "xy_px": (10.0, 20.0), "game_s": 1.0}
+    now = time.monotonic()
+
+    assert source._select_action([play_envelope(99, play)], latest_seq=1, latest_sent_seq=1, now=now) is None
+    assert source._last_action_seq == -1
+
+    action = source._select_action([play_envelope(1, play)], latest_seq=1, latest_sent_seq=1, now=now)
+    assert action is not None
+    assert action.seq == 1
+
+
 def test_remote_drops_action_older_than_threshold():
     client = FakeClient()
     source = make_remote_source(client, stale_after_s=0.5)
@@ -405,6 +426,14 @@ def test_remote_missing_optional_dependency_has_clear_error(monkeypatch):
     source = RemotePlaySource("wss://example.invalid/cnp")
 
     with pytest.raises(RemotePlaySourceUnavailableError, match="clashnet"):
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+
+def test_remote_missing_websockets_with_auth_has_clear_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "websockets", None)
+    source = RemotePlaySource("wss://example.invalid/cnp", auth_token="secret-token")
+
+    with pytest.raises(RemotePlaySourceUnavailableError, match="websockets"):
         source.start(emulator=None, logger=fight.Logger(timed=False))
 
 
