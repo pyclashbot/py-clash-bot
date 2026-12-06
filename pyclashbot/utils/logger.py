@@ -11,6 +11,7 @@ from os import listdir, makedirs, remove
 from os.path import abspath, basename, exists, getmtime, join, normcase
 
 from pyclashbot.utils.platform import get_log_dir
+from pyclashbot.utils.redaction import REDACTED, endpoint_id
 from pyclashbot.utils.versioning import __version__
 
 LOGS_TO_KEEP = 10
@@ -103,6 +104,19 @@ def _get_machine_info() -> dict:
     from pyclashbot.utils.machine_info import MACHINE_INFO
 
     return MACHINE_INFO
+
+
+_SENSITIVE_JOB_KEY_MARKERS = ("api_key", "token", "secret", "password")
+_REMOTE_PLAY_URL_KEY = "remote_play_url"
+
+
+def _is_sensitive_job_key(key: str) -> bool:
+    lowered = key.lower()
+    return any(marker in lowered for marker in _SENSITIVE_JOB_KEY_MARKERS)
+
+
+def _redacted_job_value(_value: str | int) -> str:
+    return REDACTED
 
 
 class Logger:
@@ -565,10 +579,16 @@ class Logger:
         increment_user_input_keys_and_values = []
 
         for key, value in job_dictionary.items():
-            if "increment_user_input" in key:
-                increment_user_input_keys_and_values.append((key, value))
+            if _is_sensitive_job_key(key):
+                logged_value = _redacted_job_value(value)
+            elif key == _REMOTE_PLAY_URL_KEY and isinstance(value, str) and value:
+                logged_value = endpoint_id(value)
             else:
-                user_toggle_keys_and_values.append((key, value))
+                logged_value = value
+            if "increment_user_input" in key:
+                increment_user_input_keys_and_values.append((key, logged_value))
+            else:
+                user_toggle_keys_and_values.append((key, logged_value))
 
         self.log("-------------------------------")
         self.log("------Job Dictionary:----------")

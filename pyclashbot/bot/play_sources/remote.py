@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import logging
 import time
+import traceback
 import uuid
 from typing import TYPE_CHECKING, Literal, Protocol, cast
+from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
@@ -38,6 +40,7 @@ from pyclashbot.bot.play_sources.types import (
     RemotePlaySourceError,
     RemotePlaySourceUnavailableError,
 )
+from pyclashbot.utils.redaction import REDACTED, endpoint_id, redact_secret, redaction_segments
 from pyclashbot.utils.versioning import __version__
 
 if TYPE_CHECKING:
@@ -56,6 +59,7 @@ __all__ = [
     "RemotePlaySource",
     "RemotePlaySourceError",
     "RemotePlaySourceUnavailableError",
+    "safe_display_url",
 ]
 
 _log = logging.getLogger(__name__)
@@ -65,6 +69,68 @@ _log = logging.getLogger(__name__)
 # leaving the action queued until the next one.
 DEFAULT_REPLY_WAIT_S = 0.2
 _REPLY_POLL_INTERVAL_S = 0.01
+_DEFAULT_URL_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def _case_variants(value: str) -> set[str]:
+    return {value, value.lower(), value.upper(), value.capitalize()}
+
+
+def safe_display_url(url: str) -> str:
+    """Return a stable redacted endpoint ID without exposing any URL component."""
+    return endpoint_id(url)
+
+
+def _sensitive_url_values(url: str) -> set[str]:
+    """Collect the configured URL and its credential-bearing components."""
+    values = {url, url.rstrip("/")}
+    try:
+        parsed = urlsplit(url)
+    except (ValueError, UnicodeError):
+        return {value for value in values if value}
+    if parsed.username is not None or parsed.password is not None:
+        userinfo = parsed.netloc.rsplit("@", 1)[0]
+        values.update({userinfo, unquote(userinfo)})
+    for component in (parsed.username, parsed.password):
+        if component is not None:
+            values.update({component, unquote(component)})
+
+    host = parsed.hostname
+    if host:
+        raw_host = parsed.netloc.rsplit("@", 1)[-1]
+        if raw_host.startswith("["):
+            bracket_end = raw_host.find("]")
+            raw_host = raw_host[: bracket_end + 1] if bracket_end != -1 else raw_host
+        elif ":" in raw_host:
+            raw_host = raw_host.rsplit(":", 1)[0]
+        try:
+            parsed_port = parsed.port
+        except ValueError:
+            parsed_port = None
+        port = parsed_port if parsed_port is not None else _DEFAULT_URL_PORTS.get(parsed.scheme.lower())
+        hostish = {parsed.netloc, host, raw_host}
+        if port is not None:
+            for candidate in (host, raw_host):
+                if ":" in candidate and not candidate.startswith("["):
+                    hostish.add(f"[{candidate}]:{port}")
+                else:
+                    hostish.add(f"{candidate}:{port}")
+        for candidate in hostish:
+            values.update(_case_variants(candidate))
+
+    if parsed.query:
+        values.add(parsed.query)
+        values.add(unquote(parsed.query))
+        for part in parsed.query.split("&"):
+            values.add(part)
+            if "=" in part:
+                query_value = part.split("=", 1)[1]
+                values.update({query_value, unquote(query_value)})
+    if parsed.fragment:
+        values.update({parsed.fragment, unquote(parsed.fragment)})
+    if parsed.path and parsed.path != "/":
+        values.update({parsed.path, unquote(parsed.path)})
+    return {value for value in values if value}
 
 
 class _Connection(Protocol):
@@ -227,7 +293,7 @@ class RemotePlaySource:
 
     id = "remote-policy"
     hz: float
-    session_id: str
+    session_id: str | None
     consent_training: bool | None
 
     def __init__(
@@ -278,6 +344,7 @@ class RemotePlaySource:
             stale_after_s = min_stale_after_s
 
         self.url = url
+        self._redaction_values = _sensitive_url_values(url)
         self.session_id = session_id or uuid.uuid4().hex
         self.consent_training = consent_training
         self.auth_token = auth_token
@@ -343,23 +410,27 @@ class RemotePlaySource:
         self._sent_at.clear()
         self._using_fallback = False
 
+        caught: Exception | None = None
         try:
             client = self._build_client()
             client.connect()
         except Exception as exc:
             self._client = None
+            caught = exc
+
+        if caught is not None:
             if self.fallback is not None:
-                self._enter_fallback(exc)
+                self._enter_fallback(caught)
                 return
-            if isinstance(exc, RemotePlaySourceUnavailableError):
-                raise
+            if isinstance(caught, RemotePlaySourceUnavailableError):
+                raise caught
             raise RemotePlaySourceError(
-                f"could not connect to remote play source {self.url!r}: {exc}",
-            ) from exc
+                f"could not connect to remote play source {self._safe_url()!r}: {self._redact(str(caught))}",
+            )
 
         self._client = client
         self._last_message_at = time.monotonic()
-        self._log(f"Remote play source connected to {self.url}")
+        self._log(f"Remote play source connected to {self._safe_url()}")
 
     def step(self, frame_bgr: np.ndarray, seq: int, game_s: float) -> PlayAction | None:
         if self._using_fallback:
@@ -372,6 +443,7 @@ class RemotePlaySource:
                 game_s,
             )
 
+        caught: Exception | None = None
         try:
             image = encode_frame_bgr(frame_bgr, quality=self.jpeg_quality)
             sent_at = time.monotonic()
@@ -410,7 +482,10 @@ class RemotePlaySource:
                 raise ConnectionError("remote play source disconnected")
             return action
         except Exception as exc:
-            return self._handle_failure(exc, frame_bgr, seq, game_s)
+            caught = exc
+
+        assert caught is not None
+        return self._handle_failure(caught, frame_bgr, seq, game_s)
 
     def close(self, outcome: str | None = None) -> None:
         self._close_client()
@@ -423,6 +498,28 @@ class RemotePlaySource:
         self._sent_at.clear()
 
     # ---- internals -----------------------------------------------------
+
+    def _safe_url(self) -> str:
+        return safe_display_url(self.url)
+
+    def _redact(self, text: str) -> str:
+        try:
+            redacted: list[str] = []
+            for segment in redaction_segments(text):
+                if segment.is_url:
+                    redacted.append(segment.text)
+                    continue
+                literal = redact_secret(segment.text, self.auth_token)
+                for value in sorted(self._redaction_values, key=len, reverse=True):
+                    literal = literal.replace(value, REDACTED)
+                redacted.append(literal)
+            return "".join(redacted)
+        except Exception:
+            return REDACTED
+
+    def _format_exception(self, exc: Exception) -> str:
+        formatted = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip()
+        return self._redact(formatted)
 
     def _build_client(self) -> CnPClient:
         kwargs: dict[str, object] = {
@@ -569,7 +666,7 @@ class RemotePlaySource:
                 error = message.get("error")
                 code = error.get("code", "error") if error is not None else "error"
                 detail = error.get("message", "") if error is not None else ""
-                raise RemotePlaySourceError(f"remote error {code}: {detail}")
+                raise RemotePlaySourceError(f"remote error {code}: {self._redact(detail)}")
 
             seq = message.get("seq")
             if seq is None:
@@ -653,7 +750,7 @@ class RemotePlaySource:
     def _coords(play: PlayPayload, *, deploy: bool = False) -> tuple[int, int] | None:
         xy_px = play.get("xy_px")
         if xy_px is not None:
-            x, y = int(round(xy_px[0])), int(round(xy_px[1]))
+            x, y = round(xy_px[0]), round(xy_px[1])
             if deploy:
                 # Never let a bad/mock server deploy onto menu/UI controls.
                 x0, y0, x1, y1 = DEFAULT_PLAY_REGION
@@ -664,8 +761,8 @@ class RemotePlaySource:
         if xy_norm is not None:
             xn, yn = xy_norm
             x0, y0, x1, y1 = DEFAULT_PLAY_REGION
-            x = int(round(x0 + min(max(xn, 0.0), 1.0) * (x1 - x0)))
-            y = int(round(y0 + min(max(yn, 0.0), 1.0) * (y1 - y0)))
+            x = round(x0 + min(max(xn, 0.0), 1.0) * (x1 - x0))
+            y = round(y0 + min(max(yn, 0.0), 1.0) * (y1 - y0))
             return min(max(x, x0), x1), min(max(y, y0), y1)
         return None
 
@@ -683,7 +780,7 @@ class RemotePlaySource:
         game_s: float,
     ) -> PlayAction | None:
         if self.fallback is None:
-            raise RemotePlaySourceError(f"remote play failed: {exc}") from exc
+            raise RemotePlaySourceError(f"remote play failed: {self._redact(str(exc))}")
         self._enter_fallback(exc)
         return self.fallback.step(frame_bgr, seq, game_s)
 
@@ -701,7 +798,10 @@ class RemotePlaySource:
                 consent_training=self.consent_training,
             )
             self._fallback_started = True
-        self._log(f"Remote play unavailable ({exc}); falling back to {self.fallback.id if self.fallback else 'none'}")
+        detail = self._redact(str(exc))
+        self._log(
+            f"Remote play unavailable ({detail}); falling back to {self.fallback.id if self.fallback else 'none'}"
+        )
 
     def _close_client(self) -> None:
         client = self._client
@@ -709,15 +809,16 @@ class RemotePlaySource:
         if client is not None:
             try:
                 client.close()
-            except Exception:
-                _log.debug("error closing remote play client", exc_info=True)
+            except Exception as exc:
+                _log.debug("error closing remote play client:\n%s", self._format_exception(exc))
 
     def _log(self, message: str) -> None:
+        message = self._redact(message)
         _log.info(message)
         logger = self._logger
         if logger is None:
             return
         try:
             logger.log(message)
-        except Exception:
-            _log.debug("error writing to bot logger", exc_info=True)
+        except Exception as exc:
+            _log.debug("error writing to bot logger:\n%s", self._format_exception(exc))
