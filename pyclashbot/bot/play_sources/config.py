@@ -1,0 +1,108 @@
+"""Typed play-source configuration, validation, and construction.
+
+The interface persists user choices as :class:`UIField` values. ``jobs.py`` maps
+them into the worker job dictionary, and :class:`PlaySourceConfig` turns that
+dictionary into a typed configuration. The fight loop only ever receives the
+resulting :class:`PlaySource`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+from urllib.parse import urlparse
+
+from pyclashbot.bot.play_sources.heuristic import HeuristicPlaySource
+from pyclashbot.bot.play_sources.remote import RemotePlaySource
+from pyclashbot.interface.enums import UIField
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from pyclashbot.bot.play_sources.base import PlaySource
+
+__all__ = [
+    "PlaySourceConfig",
+    "PlaySourceConfigError",
+    "create_play_source",
+    "validate_play_source_config",
+    "validate_remote_url",
+]
+
+_REMOTE_SCHEMES = frozenset({"ws", "wss"})
+
+
+class PlaySourceConfigError(ValueError):
+    """A user-facing problem with the selected play source configuration."""
+
+
+@dataclass(frozen=True)
+class PlaySourceConfig:
+    """Typed play-source settings shared by the GUI, worker, and fight loop.
+
+    Remote play is opt-in. When disabled, :func:`create_play_source` returns the
+    local heuristic, so the default behaviour is unchanged. The API key is only
+    ever passed to the remote source as its bearer token; it is not included in
+    logs, statuses, errors, or stats.
+    """
+
+    remote_enabled: bool = False
+    remote_url: str = field(default="", repr=False)
+    remote_api_key: str = field(default="", repr=False)
+    random_plays_enabled: bool = False
+
+    @classmethod
+    def from_job_dictionary(cls, jobs: Mapping[str, object]) -> PlaySourceConfig:
+        """Read a typed configuration from the worker job dictionary."""
+        return cls(
+            remote_enabled=bool(jobs.get(UIField.REMOTE_PLAY_USER_TOGGLE.value, False)),
+            remote_url=_as_str(jobs.get(UIField.REMOTE_PLAY_URL.value)),
+            remote_api_key=_as_str(jobs.get(UIField.REMOTE_PLAY_API_KEY.value)),
+            random_plays_enabled=bool(jobs.get(UIField.RANDOM_PLAYS_USER_TOGGLE.value, False)),
+        )
+
+
+def _as_str(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def validate_remote_url(url: str) -> str:
+    """Return the normalized URL or raise a clear user-facing error."""
+    candidate = url.strip()
+    if not candidate:
+        raise PlaySourceConfigError("Remote play is enabled but the WebSocket URL is empty.")
+    if any(character.isspace() for character in candidate):
+        raise PlaySourceConfigError("Remote play URL must not contain whitespace.")
+    try:
+        parsed = urlparse(candidate)
+        _ = parsed.port  # Accessing the port validates it is a real number in range.
+    except ValueError:
+        raise PlaySourceConfigError("Remote play URL is malformed.") from None
+    host = parsed.hostname
+    if parsed.scheme not in _REMOTE_SCHEMES or not parsed.netloc or not host or any(c.isspace() for c in host):
+        raise PlaySourceConfigError("Remote play URL must start with ws:// or wss:// and include a host.")
+    if parsed.netloc.rsplit("@", 1)[-1].endswith(":"):
+        raise PlaySourceConfigError("Remote play URL has an empty port.")
+    return candidate
+
+
+def validate_play_source_config(config: PlaySourceConfig) -> None:
+    """Validate configuration without connecting to anything."""
+    if not config.remote_enabled:
+        return
+    if config.random_plays_enabled:
+        raise PlaySourceConfigError(
+            "Remote play cannot be combined with 'Random card plays'. Turn off one of them to start.",
+        )
+    validate_remote_url(config.remote_url)
+
+
+def create_play_source(config: PlaySourceConfig) -> PlaySource:
+    """Build the configured play source; does not connect until ``start()``."""
+    validate_play_source_config(config)
+    if not config.remote_enabled:
+        return HeuristicPlaySource()
+
+    url = config.remote_url.strip()
+    api_key = config.remote_api_key.strip() or None
+    return RemotePlaySource(url, auth_token=api_key)
