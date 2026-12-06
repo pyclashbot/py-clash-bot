@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 from pyclashbot.bot.play_sources.heuristic import HeuristicPlaySource
 from pyclashbot.bot.play_sources.remote import RemotePlaySource
 from pyclashbot.interface.enums import UIField
+from pyclashbot.utils.redaction import MIN_REDACTABLE_SECRET_LENGTH
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -45,11 +46,17 @@ class PlaySourceConfig:
     local heuristic, so the default behaviour is unchanged. The API key is only
     ever passed to the remote source as its bearer token; it is not included in
     logs, statuses, errors, or stats.
+
+    ``remote_fallback_enabled`` opts into the in-process heuristic when the
+    remote source cannot connect or fails mid-fight. The settings UI does not
+    expose this toggle yet, so the default stays ``False`` and shipped behaviour
+    is unchanged until it is wired up.
     """
 
     remote_enabled: bool = False
     remote_url: str = field(default="", repr=False)
     remote_api_key: str = field(default="", repr=False)
+    remote_fallback_enabled: bool = False
     random_plays_enabled: bool = False
 
     @classmethod
@@ -59,6 +66,8 @@ class PlaySourceConfig:
             remote_enabled=bool(jobs.get(UIField.REMOTE_PLAY_USER_TOGGLE.value, False)),
             remote_url=_as_str(jobs.get(UIField.REMOTE_PLAY_URL.value)),
             remote_api_key=_as_str(jobs.get(UIField.REMOTE_PLAY_API_KEY.value)),
+            # No UIField exists for the fallback toggle yet; keep the documented default.
+            remote_fallback_enabled=bool(jobs.get("remote_fallback_enabled", False)),
             random_plays_enabled=bool(jobs.get(UIField.RANDOM_PLAYS_USER_TOGGLE.value, False)),
         )
 
@@ -106,8 +115,14 @@ def validate_play_source_config(config: PlaySourceConfig) -> None:
             "Remote play cannot be combined with 'Random card plays'. Turn off one of them to start.",
         )
     url = validate_remote_url(config.remote_url)
+    api_key = config.remote_api_key.strip()
+    if api_key and len(api_key) < MIN_REDACTABLE_SECRET_LENGTH:
+        raise PlaySourceConfigError(
+            f"Remote play API keys must be at least {MIN_REDACTABLE_SECRET_LENGTH} characters: "
+            "shorter keys cannot be redacted from logs.",
+        )
     parsed = urlparse(url)
-    if config.remote_api_key.strip() and parsed.scheme == "ws" and not _is_loopback_host(parsed.hostname or ""):
+    if api_key and parsed.scheme == "ws" and not _is_loopback_host(parsed.hostname or ""):
         raise PlaySourceConfigError(
             "Remote play sends the API key as a bearer token, so a non-local ws:// URL is insecure. "
             "Use wss:// or remove the API key.",
@@ -122,4 +137,8 @@ def create_play_source(config: PlaySourceConfig) -> PlaySource:
 
     url = config.remote_url.strip()
     api_key = config.remote_api_key.strip() or None
-    return RemotePlaySource(url, auth_token=api_key)
+    return RemotePlaySource(
+        url,
+        auth_token=api_key,
+        fallback_enabled=config.remote_fallback_enabled,
+    )

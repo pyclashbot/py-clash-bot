@@ -199,6 +199,56 @@ def test_disabled_remote_returns_heuristic() -> None:
     assert source.id == "heuristic"
 
 
+def test_remote_fallback_setting_builds_heuristic_fallback() -> None:
+    config = PlaySourceConfig(
+        remote_enabled=True,
+        remote_url=REMOTE_URL,
+        remote_api_key=API_KEY,
+        remote_fallback_enabled=True,
+    )
+
+    source = create_play_source(config)
+
+    assert isinstance(source, RemotePlaySource)
+    assert isinstance(source.fallback, HeuristicPlaySource)
+
+
+def test_remote_fallback_defaults_to_disabled() -> None:
+    config = PlaySourceConfig(remote_enabled=True, remote_url=REMOTE_URL, remote_api_key=API_KEY)
+
+    source = create_play_source(config)
+
+    assert isinstance(source, RemotePlaySource)
+    assert source.fallback is None
+
+
+def test_remote_fallback_setting_reads_job_dictionary() -> None:
+    jobs = {**_remote_values(), "remote_fallback_enabled": True}
+
+    config = PlaySourceConfig.from_job_dictionary(jobs)
+
+    assert config.remote_fallback_enabled is True
+
+
+def test_short_remote_api_key_is_rejected() -> None:
+    config = PlaySourceConfig(remote_enabled=True, remote_url=REMOTE_URL, remote_api_key="abc")
+
+    with pytest.raises(PlaySourceConfigError, match="at least 4"):
+        validate_play_source_config(config)
+    with pytest.raises(PlaySourceConfigError, match="at least 4"):
+        create_play_source(config)
+
+
+def test_four_char_remote_api_key_is_accepted() -> None:
+    validate_play_source_config(
+        PlaySourceConfig(remote_enabled=True, remote_url=REMOTE_URL, remote_api_key="abcd"),
+    )
+
+
+def test_empty_remote_api_key_is_allowed() -> None:
+    validate_play_source_config(PlaySourceConfig(remote_enabled=True, remote_url=REMOTE_URL))
+
+
 def test_enabled_remote_builds_source_with_exact_url_and_token() -> None:
     jobs = make_job_dictionary(_remote_values())
     config = PlaySourceConfig.from_job_dictionary(jobs)
@@ -309,6 +359,23 @@ def test_configured_url_and_key_are_redacted_from_connection_errors() -> None:
     assert REDACTED in message
     for partial in ("test-api", "not-real", "***"):
         assert partial not in message
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__context__ is None
+
+
+def test_connection_error_is_raised_without_exception_chaining() -> None:
+    source = RemotePlaySource(
+        SECRET_URL,
+        auth_token=API_KEY,
+        client_factory=lambda *_args, **_kwargs: FakeClient(
+            fail_on_connect=RuntimeError(f"handshake failed with {API_KEY}"),
+        ),
+    )
+
+    with pytest.raises(RemotePlaySourceError) as excinfo:
+        source.start()
+
+    assert API_KEY not in str(excinfo.value)
     assert excinfo.value.__cause__ is None
     assert excinfo.value.__context__ is None
 
