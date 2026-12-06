@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
+from pyclashbot.bot.coords import ARENA_PLAY_REGION_LTRB, clamp_to_playable
 from pyclashbot.bot.play_sources.base import (
     DEFAULT_HZ,
     DEFAULT_PLAY_REGION,
@@ -40,7 +41,13 @@ from pyclashbot.bot.play_sources.types import (
     RemotePlaySourceError,
     RemotePlaySourceUnavailableError,
 )
-from pyclashbot.utils.redaction import REDACTED, endpoint_id, redact_secret, redaction_segments
+from pyclashbot.utils.redaction import (
+    MIN_REDACTABLE_SECRET_LENGTH,
+    REDACTED,
+    endpoint_id,
+    redact_secret,
+    redaction_segments,
+)
 from pyclashbot.utils.versioning import __version__
 
 if TYPE_CHECKING:
@@ -511,6 +518,8 @@ class RemotePlaySource:
                     continue
                 literal = redact_secret(segment.text, self.auth_token)
                 for value in sorted(self._redaction_values, key=len, reverse=True):
+                    if len(value) < MIN_REDACTABLE_SECRET_LENGTH:
+                        continue
                     literal = literal.replace(value, REDACTED)
                 redacted.append(literal)
             return "".join(redacted)
@@ -559,7 +568,19 @@ class RemotePlaySource:
                     request_timeout=self.request_timeout,
                 ),
             )
+        self._ensure_websockets_available()
         return self._extended_client(Client)(self.url, **kwargs)
+
+    @staticmethod
+    def _ensure_websockets_available() -> None:
+        """Fail clearly before spawning a client thread that would retry forever."""
+        try:
+            import websockets  # noqa: F401
+        except ImportError as exc:
+            raise RemotePlaySourceUnavailableError(
+                "remote play requires 'websockets'; install 'clash-net-lib[client]', "
+                "e.g. pip install 'pyclashbot[remote]'",
+            ) from exc
 
     def _extended_client(self, base: type[_ClientBase]) -> Callable[..., CnPClient]:
         """Subclass the reference client to add an auth header / hello metadata."""
@@ -671,6 +692,10 @@ class RemotePlaySource:
             seq = message.get("seq")
             if seq is None:
                 continue
+            # A malformed server can report a seq we have not sent yet. Accepting
+            # it would poison _last_action_seq and suppress every real action.
+            if seq > newest_sent:
+                continue
             # Drop actions for a frame older than the newest completed frame, and
             # never replay an action we already returned.
             if seq < latest_seq or seq <= self._last_action_seq:
@@ -753,17 +778,18 @@ class RemotePlaySource:
             x, y = round(xy_px[0]), round(xy_px[1])
             if deploy:
                 # Never let a bad/mock server deploy onto menu/UI controls.
-                x0, y0, x1, y1 = DEFAULT_PLAY_REGION
-                return min(max(x, x0), x1), min(max(y, y0), y1)
+                return clamp_to_playable((x, y))
             return min(max(x, 0), FRAME_W - 1), min(max(y, 0), FRAME_H - 1)
 
         xy_norm = play.get("xy_norm")
         if xy_norm is not None:
             xn, yn = xy_norm
-            x0, y0, x1, y1 = DEFAULT_PLAY_REGION
+            x0, y0, x1, y1 = ARENA_PLAY_REGION_LTRB
             x = round(x0 + min(max(xn, 0.0), 1.0) * (x1 - x0))
             y = round(y0 + min(max(yn, 0.0), 1.0) * (y1 - y0))
-            return min(max(x, x0), x1), min(max(y, y0), y1)
+            # Normalized coordinates span the arena rect, but only the playable
+            # sub-rectangle is safe to click.
+            return clamp_to_playable((x, y))
         return None
 
     def _prune_sent_at(self) -> None:

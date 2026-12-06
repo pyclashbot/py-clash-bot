@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Protocol
 import cv2
 import numpy as np
 
+from pyclashbot.bot.coords import ARENA_PLAY_REGION_LTRB
+
 if TYPE_CHECKING:
     from pyclashbot.bot.play_sources.types import PlayAction
     from pyclashbot.utils.logger import Logger
@@ -29,8 +31,9 @@ FRAME_H = 633
 # q75 at 4:4:4 chroma keeps the purple hand-card "ready" glow and stays well
 # under the CNP 128 KiB frame cap.
 JPEG_QUALITY = 75
-# CNP arena rectangle used when the server sends normalized coordinates only.
-DEFAULT_PLAY_REGION = (50, 57, 367, 477)
+# CNP arena normalization rect (LTRB), re-exported for callers that only need
+# the normalization bounds. Clicks are clamped to PLAYABLE_PLAY_REGION_LTRB.
+DEFAULT_PLAY_REGION = ARENA_PLAY_REGION_LTRB
 DEFAULT_HZ = 3.0
 DEFAULT_STALE_AFTER_S = 0.5
 DEFAULT_RESPONSE_TIMEOUT_S = 30.0
