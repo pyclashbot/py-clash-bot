@@ -11,7 +11,7 @@ import json
 import logging
 import sys
 import time
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 import pytest
@@ -26,6 +26,7 @@ from pyclashbot.bot.play_sources import (
     RemotePlaySource,
     RemotePlaySourceError,
     RemotePlaySourceUnavailableError,
+    clashnet_typed_api_available,
     encode_frame_bgr,
 )
 from tests.play_sources.fakes import (
@@ -37,22 +38,26 @@ from tests.play_sources.fakes import (
 )
 
 if TYPE_CHECKING:
-    from clashnet.decode import DecodedPlay, DecodedPlayMessage, DecodedServerMessage, ModelInfo
+    from collections.abc import Mapping
+
+    from clashnet.decode import DecodedPlay, DecodedPlayMessage, ModelInfo, QueuedServerMessage
+    from clashnet.types import Capabilities
 
 
-def test_installed_clashnet_exposes_the_typed_api():
+def test_installed_clashnet_exposes_the_typed_api() -> None:
     pytest.importorskip("clashnet")
     import clashnet.client
     import clashnet.decode
 
     assert callable(clashnet.decode.decode_server_message)
+    assert clashnet_typed_api_available() is True
     parameters = inspect.signature(clashnet.client.Client.__init__).parameters
     assert {"headers", "hello_metadata", "model_version"} <= parameters.keys()
     assert hasattr(clashnet.client.Client, "dropped")
     assert hasattr(clashnet.client.Client, "unknown_types")
 
 
-def test_remote_hello_frame_and_deploy_action():
+def test_remote_hello_frame_and_deploy_action() -> None:
     client = FakeClient()
     captured: dict[str, object] = {}
     source = make_remote_source(client, captured=captured, consent_training=True)
@@ -104,7 +109,7 @@ class _DelayedClient(FakeClient):
         self.remaining = after_drains
         self.drains = 0
 
-    def drain(self) -> list[DecodedServerMessage]:
+    def drain(self) -> list[QueuedServerMessage]:
         self.drains += 1
         if self.remaining > 0:
             self.remaining -= 1
@@ -112,7 +117,54 @@ class _DelayedClient(FakeClient):
         return super().drain()
 
 
-def test_remote_waits_inside_step_for_matching_reply():
+class _CapabilityClient(FakeClient):
+    """FakeClient whose ``connect()`` returns a caller-supplied capability result."""
+
+    def __init__(self, play: bool | None) -> None:
+        super().__init__()
+        self._play = play
+
+    def connect(self) -> Capabilities | None:
+        super().connect()
+        if self._play is None:
+            return None
+        return cast(
+            "Capabilities",
+            {"vision": True, "play": self._play, "actions": ["deploy", "none"], "state_schema": "1.2"},
+        )
+
+
+def test_remote_start_fails_when_server_disables_play() -> None:
+    source = make_remote_source(_CapabilityClient(play=False))
+
+    with pytest.raises(RemotePlaySourceError, match="does not advertise play support") as excinfo:
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    assert "example.invalid" not in str(excinfo.value)
+    assert source.capabilities is None
+
+
+def test_remote_start_stores_advertised_capabilities() -> None:
+    source = make_remote_source(_CapabilityClient(play=True))
+
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    assert source.capabilities is not None
+    assert source.capabilities["play"] is True
+    source.close()
+
+
+def test_remote_start_tolerates_missing_capabilities() -> None:
+    source = make_remote_source(_CapabilityClient(play=None))
+
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    assert source.capabilities is None
+    assert source.connected
+    source.close()
+
+
+def test_remote_waits_inside_step_for_matching_reply() -> None:
     client = _DelayedClient(after_drains=3)
     source = make_remote_source(client, reply_wait_s=0.2)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -126,7 +178,7 @@ def test_remote_waits_inside_step_for_matching_reply():
     source.close()
 
 
-def test_remote_reply_wait_zero_keeps_non_blocking_drain():
+def test_remote_reply_wait_zero_keeps_non_blocking_drain() -> None:
     client = _DelayedClient(after_drains=1)
     source = make_remote_source(client, reply_wait_s=0.0)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -137,7 +189,7 @@ def test_remote_reply_wait_zero_keeps_non_blocking_drain():
     source.close()
 
 
-def test_remote_null_play_reply_stops_waiting_without_action():
+def test_remote_null_play_reply_stops_waiting_without_action() -> None:
     client = _DelayedClient(after_drains=3)
     source = make_remote_source(client, reply_wait_s=0.2)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -148,7 +200,7 @@ def test_remote_null_play_reply_stops_waiting_without_action():
     source.close()
 
 
-def test_remote_none_action():
+def test_remote_none_action() -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -162,7 +214,7 @@ def test_remote_none_action():
     source.close()
 
 
-def test_remote_normalized_coordinates_use_play_region():
+def test_remote_normalized_coordinates_use_play_region() -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -177,7 +229,7 @@ def test_remote_normalized_coordinates_use_play_region():
     source.close()
 
 
-def test_remote_normalized_corner_clamps_to_playable_region():
+def test_remote_normalized_corner_clamps_to_playable_region() -> None:
     source = RemotePlaySource("wss://example.invalid/cnp")
     action = source._action_from_play({"type": "deploy", "slot": 0, "xy_norm": (0.0, 0.0), "game_s": 1.0}, 1)
 
@@ -185,7 +237,7 @@ def test_remote_normalized_corner_clamps_to_playable_region():
     assert (action.x, action.y) == (PLAYABLE_PLAY_REGION_LTRB[0], PLAYABLE_PLAY_REGION_LTRB[1])
 
 
-def test_remote_ignores_stale_error_but_raises_current_error():
+def test_remote_ignores_stale_error_but_raises_current_error() -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -217,7 +269,7 @@ def test_remote_ignores_stale_error_but_raises_current_error():
         ((False, False, False, False), 0, "none"),
     ],
 )
-def test_remote_respects_playable(playable, slot, expected):
+def test_remote_respects_playable(playable: tuple[bool, bool, bool, bool], slot: int, expected: str) -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -236,7 +288,7 @@ def test_remote_respects_playable(playable, slot, expected):
     source.close()
 
 
-def test_remote_clamps_deploy_coords_to_play_region():
+def test_remote_clamps_deploy_coords_to_play_region() -> None:
     source = RemotePlaySource("wss://example.invalid/cnp")
     x0, y0, x1, y1 = PLAYABLE_PLAY_REGION_LTRB
 
@@ -249,7 +301,7 @@ def test_remote_clamps_deploy_coords_to_play_region():
     assert high is not None and (high.x, high.y) == (x1, y1)
 
 
-def test_remote_clamps_stale_after_to_one_frame():
+def test_remote_clamps_stale_after_to_one_frame() -> None:
     clamped = RemotePlaySource("wss://example.invalid/cnp", hz=3.0, stale_after_s=0.01)
     kept = RemotePlaySource("wss://example.invalid/cnp", hz=3.0, stale_after_s=0.5)
 
@@ -257,7 +309,15 @@ def test_remote_clamps_stale_after_to_one_frame():
     assert kept.stale_after_s == pytest.approx(0.5)
 
 
-def test_decoded_builders_match_upstream_decoder():
+def test_remote_clamps_reply_wait_to_one_frame() -> None:
+    clamped = RemotePlaySource("wss://example.invalid/cnp", hz=5.0, reply_wait_s=0.5)
+    kept = RemotePlaySource("wss://example.invalid/cnp", hz=10.0, reply_wait_s=0.05)
+
+    assert clamped.reply_wait_s == pytest.approx(0.2)
+    assert kept.reply_wait_s == pytest.approx(0.05)
+
+
+def test_decoded_builders_match_upstream_decoder() -> None:
     pytest.importorskip("clashnet")
     import clashnet.decode
 
@@ -327,7 +387,7 @@ def test_decoded_builders_match_upstream_decoder():
     assert decoded_error(4, "bad_image", "too dark") == decode.decode_server_message(raw_error)
 
 
-def test_remote_consumes_real_decoder_output_end_to_end():
+def test_remote_consumes_real_decoder_output_end_to_end() -> None:
     pytest.importorskip("clashnet")
     import clashnet.decode
 
@@ -342,7 +402,7 @@ def test_remote_consumes_real_decoder_output_end_to_end():
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
-    client.messages = [decoded]
+    client.messages = [cast("QueuedServerMessage", decoded)]
 
     action = source.step(frame(), 1, 3.0)
 
@@ -353,7 +413,7 @@ def test_remote_consumes_real_decoder_output_end_to_end():
     source.close()
 
 
-def test_wrong_length_playable_mask_is_omitted_by_decoder_and_bot_deploys():
+def test_wrong_length_playable_mask_is_omitted_by_decoder_and_bot_deploys() -> None:
     pytest.importorskip("clashnet")
     import clashnet.decode
 
@@ -381,7 +441,7 @@ def test_wrong_length_playable_mask_is_omitted_by_decoder_and_bot_deploys():
     source.close()
 
 
-def test_remote_selects_freshest_action_regardless_of_arrival_order():
+def test_remote_selects_freshest_action_regardless_of_arrival_order() -> None:
     fresh: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 2.0}
     older: DecodedPlay = {"type": "deploy", "slot": 1, "xy_px": (33.0, 44.0), "game_s": 1.0}
 
@@ -400,7 +460,7 @@ def test_remote_selects_freshest_action_regardless_of_arrival_order():
         source.close()
 
 
-def test_remote_uses_envelope_level_model():
+def test_remote_uses_envelope_level_model() -> None:
     envelope_model: ModelInfo = {"id": "envelope-policy", "name": "policy", "version": "2026-08"}
     client = FakeClient()
     source = make_remote_source(client)
@@ -420,7 +480,7 @@ def test_remote_uses_envelope_level_model():
     source.close()
 
 
-def test_remote_play_object_model_wins_over_envelope_model():
+def test_remote_play_object_model_wins_over_envelope_model() -> None:
     source = RemotePlaySource("wss://example.invalid/cnp")
     play: DecodedPlay = {
         "type": "deploy",
@@ -436,7 +496,7 @@ def test_remote_play_object_model_wins_over_envelope_model():
     assert action.model == {"id": "play-policy", "version": "2026-09"}
 
 
-def test_remote_model_is_none_when_neither_source_provides_one():
+def test_remote_model_is_none_when_neither_source_provides_one() -> None:
     source = RemotePlaySource("wss://example.invalid/cnp")
     play: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0}
 
@@ -455,7 +515,9 @@ def test_remote_model_is_none_when_neither_source_provides_one():
         ({"type": "deploy", "slot": 2, "xy_px": (100.0, 200.0), "game_s": 1.0}, True),
     ],
 )
-def test_remote_rejects_deploy_with_out_of_range_slot_or_missing_coords(play, accepted):
+def test_remote_rejects_deploy_with_out_of_range_slot_or_missing_coords(
+    play: Mapping[str, object], accepted: bool
+) -> None:
     source = RemotePlaySource("wss://example.invalid/cnp")
 
     action = source._action_from_play(cast("DecodedPlay", play), 1)
@@ -467,7 +529,7 @@ def test_remote_rejects_deploy_with_out_of_range_slot_or_missing_coords(play, ac
         assert action is None
 
 
-def test_remote_prunes_sent_at_and_a_pruned_seq_is_unknown():
+def test_remote_prunes_sent_at_and_a_pruned_seq_is_unknown() -> None:
     source = RemotePlaySource("wss://example.invalid/cnp")
     now = time.monotonic()
     source._latest_seq = 100
@@ -487,7 +549,7 @@ def test_remote_prunes_sent_at_and_a_pruned_seq_is_unknown():
     assert action.seq == 50
 
 
-def test_remote_response_timeout_raises_without_fallback():
+def test_remote_response_timeout_raises_without_fallback() -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -499,7 +561,7 @@ def test_remote_response_timeout_raises_without_fallback():
     source.close()
 
 
-def test_remote_response_timeout_hands_over_to_fallback(monkeypatch):
+def test_remote_response_timeout_hands_over_to_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         HeuristicPlaySource,
         "step",
@@ -518,12 +580,12 @@ def test_remote_response_timeout_hands_over_to_fallback(monkeypatch):
     source.close()
 
 
-def test_remote_warns_once_when_decoder_dropped_count_increases(caplog):
+def test_remote_warns_once_when_decoder_dropped_count_increases(caplog: pytest.LogCaptureFixture) -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
     client.messages = [decoded_play(1, {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0})]
-    client.mark_dropped(2)
+    client.mark_dropped(2, "play.seq: not an integer")
 
     with caplog.at_level(logging.WARNING):
         action = source.step(frame(), 1, 1.0)
@@ -538,14 +600,16 @@ def test_remote_warns_once_when_decoder_dropped_count_increases(caplog):
         if record.levelno == logging.WARNING and "undecodable" in record.getMessage()
     ]
     assert len(warnings) == 1
+    assert "play.seq: not an integer" in warnings[0].getMessage()
     source.close()
 
 
-def test_remote_unknown_type_count_logs_debug_without_warning(caplog):
+def test_remote_unknown_type_count_logs_debug_without_warning(caplog: pytest.LogCaptureFixture) -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
     client.mark_unknown_types(3)
+    caplog.clear()
 
     with caplog.at_level(logging.DEBUG):
         assert source.step(frame(), 1, 1.0) is None
@@ -557,19 +621,19 @@ def test_remote_unknown_type_count_logs_debug_without_warning(caplog):
 
 
 @pytest.mark.parametrize("want", [("state",), ()])
-def test_remote_rejects_want_without_play(want):
+def test_remote_rejects_want_without_play(want: tuple[Literal["state", "play"], ...]) -> None:
     with pytest.raises(ValueError, match="play"):
         RemotePlaySource("wss://example.invalid/cnp", want=want)
 
 
 @pytest.mark.parametrize("want", [("play",), ("state", "play")])
-def test_remote_accepts_want_with_play(want):
+def test_remote_accepts_want_with_play(want: tuple[Literal["state", "play"], ...]) -> None:
     source = RemotePlaySource("wss://example.invalid/cnp", want=want)
 
     assert source.want == want
 
 
-def test_remote_ability_action():
+def test_remote_ability_action() -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -582,10 +646,12 @@ def test_remote_ability_action():
     assert action is not None
     assert action.kind == "ability"
     assert action.card == "Skeleton King"
+    assert action.x is None
+    assert action.y is None
     source.close()
 
 
-def test_remote_accepts_one_frame_late_action_once():
+def test_remote_accepts_one_frame_late_action_once() -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -602,7 +668,7 @@ def test_remote_accepts_one_frame_late_action_once():
     source.close()
 
 
-def test_remote_drops_stale_seq():
+def test_remote_drops_stale_seq() -> None:
     client = FakeClient()
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -614,7 +680,7 @@ def test_remote_drops_stale_seq():
     source.close()
 
 
-def test_remote_ignores_future_seq_without_suppressing_later_actions():
+def test_remote_ignores_future_seq_without_suppressing_later_actions() -> None:
     source = RemotePlaySource("wss://example.invalid/cnp")
     play: DecodedPlay = {"type": "deploy", "slot": 1, "xy_px": (10.0, 20.0), "game_s": 1.0}
     now = time.monotonic()
@@ -627,7 +693,7 @@ def test_remote_ignores_future_seq_without_suppressing_later_actions():
     assert action.seq == 1
 
 
-def test_remote_drops_action_older_than_threshold():
+def test_remote_drops_action_older_than_threshold() -> None:
     client = FakeClient()
     source = make_remote_source(client, stale_after_s=0.5)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -645,7 +711,7 @@ def test_remote_drops_action_older_than_threshold():
 
 
 @pytest.mark.parametrize("failure", [ConnectionError("socket closed"), TimeoutError("no reply")])
-def test_remote_falls_back_to_heuristic(failure, monkeypatch):
+def test_remote_falls_back_to_heuristic(failure: Exception, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         HeuristicPlaySource,
         "step",
@@ -671,13 +737,13 @@ def test_remote_falls_back_to_heuristic(failure, monkeypatch):
     source.close()
 
 
-def test_remote_fallback_enabled_defaults_to_heuristic():
+def test_remote_fallback_enabled_defaults_to_heuristic() -> None:
     source = RemotePlaySource("wss://example.invalid/cnp", fallback_enabled=True)
 
     assert isinstance(source.fallback, HeuristicPlaySource)
 
 
-def test_remote_raises_without_fallback():
+def test_remote_raises_without_fallback() -> None:
     client = FakeClient(fail_on_drain=TimeoutError("no reply"))
     source = make_remote_source(client)
     source.start(emulator=None, logger=fight.Logger(timed=False))
@@ -688,13 +754,13 @@ def test_remote_raises_without_fallback():
     source.close()
 
 
-def test_remote_connect_failure_without_fallback_raises():
+def test_remote_connect_failure_without_fallback_raises() -> None:
     source = make_remote_source(FakeClient(fail_on_connect=ConnectionError("refused")))
     with pytest.raises(RemotePlaySourceError, match="could not connect"):
         source.start(emulator=None, logger=fight.Logger(timed=False))
 
 
-def test_remote_missing_optional_dependency_has_clear_error(monkeypatch):
+def test_remote_missing_optional_dependency_has_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "clashnet", None)
     monkeypatch.delitem(sys.modules, "clashnet.client", raising=False)
     source = RemotePlaySource("wss://example.invalid/cnp")
@@ -703,7 +769,7 @@ def test_remote_missing_optional_dependency_has_clear_error(monkeypatch):
         source.start(emulator=None, logger=fight.Logger(timed=False))
 
 
-def test_remote_stale_clashnet_without_typed_client_api_has_clear_error(monkeypatch):
+def test_remote_stale_clashnet_without_typed_client_api_has_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("clashnet")
     import clashnet.client
     import clashnet.decode
@@ -721,7 +787,26 @@ def test_remote_stale_clashnet_without_typed_client_api_has_clear_error(monkeypa
         source.start(emulator=None, logger=fight.Logger(timed=False))
 
 
-def test_remote_missing_websockets_with_auth_has_clear_error(monkeypatch):
+def test_remote_rejects_old_clashnet_contract_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("clashnet")
+    import clashnet.version
+
+    monkeypatch.setattr(clashnet.version, "CONTRACT_VERSION", "0.2.0")
+    source = RemotePlaySource("wss://example.invalid/cnp")
+
+    with pytest.raises(RemotePlaySourceUnavailableError, match=r"0\.2\.0"):
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+
+def test_remote_availability_helper_is_clean_without_clashnet(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "clashnet", None)
+    monkeypatch.delitem(sys.modules, "clashnet.version", raising=False)
+
+    assert clashnet_typed_api_available() is False
+
+
+def test_remote_missing_websockets_with_auth_has_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("clashnet")
     monkeypatch.setitem(sys.modules, "websockets", None)
     source = RemotePlaySource("wss://example.invalid/cnp", auth_token="secret-token")
 
@@ -729,7 +814,7 @@ def test_remote_missing_websockets_with_auth_has_clear_error(monkeypatch):
         source.start(emulator=None, logger=fight.Logger(timed=False))
 
 
-def test_remote_passes_auth_hello_metadata_and_model_version():
+def test_remote_passes_auth_hello_metadata_and_model_version() -> None:
     client = FakeClient()
     captured: dict[str, object] = {}
     source = make_remote_source(
@@ -749,7 +834,7 @@ def test_remote_passes_auth_hello_metadata_and_model_version():
     source.close()
 
 
-def test_encode_frame_rejects_wrong_geometry():
+def test_encode_frame_rejects_wrong_geometry() -> None:
     with pytest.raises(ValueError, match="419x633"):
         encode_frame_bgr(np.zeros((640, 480, 3), dtype=np.uint8))
 
@@ -773,7 +858,7 @@ def _jpeg_component_sampling(data: bytes) -> list[int]:
     raise AssertionError("no JPEG SOF marker found")
 
 
-def test_encode_frame_uses_full_444_chroma_subsampling():
+def test_encode_frame_uses_full_444_chroma_subsampling() -> None:
     data = encode_frame_bgr(frame())
 
     assert _jpeg_component_sampling(data) == [0x11, 0x11, 0x11]
