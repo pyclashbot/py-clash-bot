@@ -34,6 +34,14 @@ headless = [
 ]
 # Optional CNP transport for RemotePlaySource. The bot runs without it; remote
 # play raises a clear error until this extra is installed.
+#
+# STALE PIN on feat/remote-play-source: 7f04c93 is clash-net-lib 0.2.0, which has
+# no `clashnet.decode`. Remote play requires clash-net-lib >= 0.3 (typed
+# decoding). Re-point this pin (and uv.lock) at the tip of
+# `feat/typed-message-parsing` once that branch is pushed (D-052 gate). Local
+# development runs against an editable install of that worktree:
+#   uv pip install --no-deps -e <path-to-clash-net-lib-worktree>
+# which is why the test suite is green today.
 remote = [
     "clash-net-lib[client] @ git+https://github.com/pyclashbot/clash-net-lib@7f04c93c619de6c845d3565c6397bf6bdb4beb7b",
 ]
