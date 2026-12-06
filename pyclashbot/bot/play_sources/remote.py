@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import logging
+import re
 import time
 import traceback
 import uuid
@@ -86,16 +87,11 @@ _REPLY_POLL_INTERVAL_S = 0.01
 _MAX_CONNECT_ATTEMPTS = 3
 _CONNECT_BACKOFF_S = (0.25, 0.5)
 _MAX_CONSECUTIVE_TRANSIENT_ERRORS = 3
-_AUTH_MARKERS = ("401", "403", "invalidstatus", "unauthorized", "forbidden")
-_TRANSIENT_MARKERS = (
-    "upstream_error",
-    "upstream",
-    "502",
-    "503",
-    "504",
-    "no upstreams available",
-    "inference failed",
-)
+# Auth requires an explicit HTTP status context or an auth word; websockets'
+# InvalidStatus covers every non-101 upgrade response, so it is never a marker.
+_AUTH_WORD_MARKERS = ("unauthorized", "forbidden")
+_TRANSIENT_WORD_MARKERS = ("upstream_error", "upstream", "no upstreams available", "inference failed")
+_HTTP_STATUS_RE = re.compile(r"(?i)\b(?:http|status(?:\s+code)?)\D{0,3}([1-5]\d\d)\b")
 
 
 def _failure_text(exc: Exception, last_error: str | None) -> str:
@@ -107,12 +103,25 @@ def _matches_any(text: str, markers: tuple[str, ...]) -> bool:
     return any(marker in lowered for marker in markers)
 
 
-def _is_auth_failure_text(text: str) -> bool:
-    return _matches_any(text, _AUTH_MARKERS)
+def _http_status(text: str) -> int | None:
+    match = _HTTP_STATUS_RE.search(text)
+    return int(match.group(1)) if match is not None else None
 
 
 def _is_transient_failure_text(text: str) -> bool:
-    return _matches_any(text, _TRANSIENT_MARKERS)
+    status = _http_status(text)
+    if status is not None and 500 <= status <= 599:
+        return True
+    return _matches_any(text, _TRANSIENT_WORD_MARKERS)
+
+
+def _is_auth_failure_text(text: str) -> bool:
+    # An explicit 5xx means the credential was accepted and the upstream failed.
+    if _is_transient_failure_text(text):
+        return False
+    if _http_status(text) in (401, 403):
+        return True
+    return _matches_any(text, _AUTH_WORD_MARKERS)
 
 
 _REQUIRED_CONTRACT_VERSION = (0, 3)
@@ -433,7 +442,7 @@ class RemotePlaySource:
             if isinstance(caught, RemotePlaySourceUnavailableError):
                 raise caught
             if auth_failure:
-                raise RemotePlaySourceAuthError(self._auth_failure_message(failure_text))
+                raise RemotePlaySourceAuthError(self._auth_failure_message(_http_status(failure_text)))
             if upstream_failure:
                 raise RemotePlaySourceUpstreamError(self._upstream_failure_message())
             raise RemotePlaySourceError(
@@ -616,9 +625,8 @@ class RemotePlaySource:
             )
 
     @staticmethod
-    def _auth_failure_message(text: str) -> str:
-        status = "401" if "401" in text else "403" if "403" in text else None
-        detail = f" (HTTP {status})" if status else ""
+    def _auth_failure_message(status: int | None) -> str:
+        detail = f" (HTTP {status})" if status in (401, 403) else ""
         return f"the server rejected the remote play credentials{detail}; check the API key"
 
     @staticmethod

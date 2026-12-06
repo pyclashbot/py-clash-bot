@@ -254,6 +254,37 @@ def test_remote_gives_up_after_three_transient_connect_failures(monkeypatch: pyt
     assert client.attempts == 3
 
 
+def test_remote_503_handshake_is_transient_not_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: None)
+    client = _FlakyConnectClient(
+        [TimeoutError("timed out waiting for hello_ack")] * 3,
+        "InvalidStatus: server rejected WebSocket connection: HTTP 503",
+    )
+    source = make_remote_source(client, auth_token="secret-key-1234")
+
+    with pytest.raises(RemotePlaySourceUpstreamError, match="unavailable"):
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    assert client.attempts == 3
+
+
+@pytest.mark.parametrize("text", ["connection reset after 403 retries", "last seq 401"])
+def test_remote_unrelated_numerics_are_not_auth_or_transient(
+    text: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: None)
+    client = _FlakyConnectClient([ConnectionError(text)], None)
+    source = make_remote_source(client)
+
+    with pytest.raises(RemotePlaySourceError) as excinfo:
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    assert not isinstance(excinfo.value, RemotePlaySourceAuthError | RemotePlaySourceUpstreamError)
+    assert "could not connect" in str(excinfo.value)
+    assert client.attempts == 1
+
+
 def _transient_error(seq: int) -> DecodedErrorMessage:
     return decoded_error(seq, "upstream_error", "Modal inference failed (503): no upstreams available")
 
@@ -323,6 +354,25 @@ def test_remote_transient_counter_resets_after_an_action(monkeypatch: pytest.Mon
     assert action is not None
     assert action.seq == 2
     assert source._transient_error_count == 0
+    source.close()
+
+
+@pytest.mark.parametrize("detail", ["rejected frame at 401 px", "rejected frame at 503 px"])
+def test_remote_bad_image_with_bare_numerics_still_raises_immediately(
+    detail: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: pytest.fail("step must not sleep"))
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    client.messages = [decoded_error(1, "bad_image", detail)]
+
+    with pytest.raises(RemotePlaySourceError) as excinfo:
+        source.step(frame(), 1, 1.0)
+
+    assert not isinstance(excinfo.value, RemotePlaySourceAuthError | RemotePlaySourceUpstreamError)
+    assert "bad_image" in str(excinfo.value)
     source.close()
 
 
