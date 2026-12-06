@@ -18,6 +18,7 @@ from ttkbootstrap.widgets import ToolTip
 from pyclashbot.bot.play_sources import (
     PlaySourceConfig,
     PlaySourceConfigError,
+    clashnet_typed_api_available,
     validate_play_source_config,
 )
 from pyclashbot.emulators import EmulatorType, get_available_emulators
@@ -1096,8 +1097,10 @@ class PyClashBotUI(ttk.Window):
             variable=self.remote_play_var,
             bootstyle="round-toggle",
             command=self._on_remote_toggle,
+            state=tk.NORMAL if self._remote_play_available() else tk.DISABLED,
         )
         remote_checkbox.pack(anchor="w", pady=(0, 8))
+        self.remote_play_checkbox = remote_checkbox
         self._trace_variable(self.remote_play_var)
         self._register_config_widget(UIField.REMOTE_PLAY_USER_TOGGLE.value, remote_checkbox)
 
@@ -1161,11 +1164,33 @@ class PyClashBotUI(ttk.Window):
         self._sync_remote_controls()
         self._notify_config_change()
 
+    @staticmethod
+    def _remote_play_available() -> bool:
+        try:
+            return clashnet_typed_api_available()
+        except Exception:
+            return False
+
+    @staticmethod
+    def _remote_unavailable_message() -> str:
+        return (
+            "Remote play is unavailable in this build: it requires clash-net-lib 0.3 or newer "
+            "with typed decoding. The packaged app does not ship that dependency; install the "
+            "remote extra and run from source to enable it."
+        )
+
     def _sync_remote_controls(self) -> None:
-        """Enable the URL/key fields only while remote play is on and idle."""
+        """Enable the remote controls only while available, on, and idle."""
         if not hasattr(self, "remote_url_entry"):
             return
-        enabled = bool(self.remote_play_var.get()) and self._button_state != "running"
+        available = self._remote_play_available()
+        checkbox = getattr(self, "remote_play_checkbox", None)
+        if checkbox is not None:
+            try:
+                checkbox.configure(state=tk.NORMAL if available else tk.DISABLED)
+            except tk.TclError:
+                pass
+        enabled = available and bool(self.remote_play_var.get()) and self._button_state != "running"
         state = tk.NORMAL if enabled else tk.DISABLED
         for entry in (self.remote_url_entry, self.remote_api_key_entry):
             try:
@@ -1178,6 +1203,9 @@ class PyClashBotUI(ttk.Window):
         """Validate the remote URL live; never display the API key."""
         label = getattr(self, "remote_feedback", None)
         if label is None:
+            return
+        if not self._remote_play_available():
+            label.configure(text=self._remote_unavailable_message(), bootstyle="danger")
             return
         url = self.remote_url_var.get()
         self.remote_endpoint_id_var.set(endpoint_id(url) if url.strip() else "")

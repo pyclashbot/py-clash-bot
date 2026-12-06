@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 import pyclashbot.bot.play_sources.config as play_source_config
+import pyclashbot.interface.ui as ui_module
 from pyclashbot.bot import fight, states
 from pyclashbot.bot.jobs import make_job_dictionary
 from pyclashbot.bot.play_sources import (
@@ -36,7 +38,7 @@ from pyclashbot.utils.logger import (
     _attach_log_file_handler,
     _RedactionFilter,
 )
-from pyclashbot.utils.redaction import REDACTED, endpoint_id, redact_urls
+from pyclashbot.utils.redaction import REDACTED, endpoint_id, redact_urls, redaction_values_for_url
 from tests.play_sources.fakes import Emulator, FakeClient, block_clashnet_import, frame
 
 if TYPE_CHECKING:
@@ -151,7 +153,8 @@ def test_remote_values_round_trip_through_ui_helpers() -> None:
     }
 
 
-def test_remote_feedback_reports_random_card_plays_conflict() -> None:
+def test_remote_feedback_reports_random_card_plays_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: True)
     ui = PyClashBotUI.__new__(PyClashBotUI)
     ui.remote_play_var = cast("tk.BooleanVar", _FakeVar(True))
     ui.remote_url_var = cast("tk.StringVar", _FakeVar(REMOTE_URL))
@@ -174,6 +177,75 @@ def test_remote_feedback_reports_random_card_plays_conflict() -> None:
     assert log_id == endpoint_id(REMOTE_URL)
     assert "example.invalid" not in log_id
     assert "/v1/cnp" not in log_id
+
+
+def test_remote_feedback_reports_missing_typed_clashnet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ui = PyClashBotUI.__new__(PyClashBotUI)
+    ui.remote_play_var = cast("tk.BooleanVar", _FakeVar(True))
+    ui.remote_url_var = cast("tk.StringVar", _FakeVar(REMOTE_URL))
+    ui.remote_api_key_var = cast("tk.StringVar", _FakeVar(""))
+    ui.remote_endpoint_id_var = cast("tk.StringVar", _FakeVar(""))
+    ui.jobs_vars = cast("dict[UIField, ttk.BooleanVar]", {})
+    ui._button_state = "idle"
+    url_entry = _FakeLabel()
+    api_key_entry = _FakeLabel()
+    checkbox = _FakeLabel()
+    feedback = _FakeLabel()
+    ui.remote_url_entry = cast("ttk.Entry", url_entry)
+    ui.remote_api_key_entry = cast("ttk.Entry", api_key_entry)
+    ui.remote_play_checkbox = cast("ttk.Checkbutton", checkbox)
+    ui.remote_feedback = cast("ttk.Label", feedback)
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: False)
+
+    ui._sync_remote_controls()
+
+    for widget in (url_entry, api_key_entry, checkbox):
+        assert widget.kwargs["state"] == "disabled"
+    text = str(feedback.kwargs["text"])
+    assert "unavailable" in text
+    assert "does not ship" in text
+
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: True)
+
+    ui._sync_remote_controls()
+
+    for widget in (url_entry, api_key_entry, checkbox):
+        assert widget.kwargs["state"] == "normal"
+    configured = str(feedback.kwargs["text"])
+    assert "unavailable" not in configured
+    assert "configured" in configured
+
+
+def test_settings_file_is_private_before_and_after_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX file modes only")
+    monkeypatch.setattr(caching, "top_level", str(tmp_path))
+    path = tmp_path / "user_settings.json"
+    cache = caching.FileCache("user_settings.json")
+
+    cache.cache_data({UIField.REMOTE_PLAY_API_KEY.value: API_KEY})
+    assert path.stat().st_mode & 0o777 == 0o600
+
+    path.chmod(0o644)
+    cache.cache_data({UIField.REMOTE_PLAY_URL.value: REMOTE_URL})
+
+    assert path.stat().st_mode & 0o777 == 0o600
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved[UIField.REMOTE_PLAY_API_KEY.value] == API_KEY
+    assert saved[UIField.REMOTE_PLAY_URL.value] == REMOTE_URL
+
+
+def test_global_url_redaction_leaves_bare_hosts_but_endpoint_values_redact_them() -> None:
+    text = "connect failed for example.invalid:8443 /v1/cnp token=query-secret"
+
+    assert redact_urls(text) == text
+
+    redacted = redaction_values_for_url(SECRET_URL).redact(text)
+    for plaintext in ("example.invalid", "8443", "/v1/cnp", "query-secret"):
+        assert plaintext not in redacted
+    assert REDACTED in redacted
 
 
 def test_remote_values_persist_and_map_into_worker_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -635,7 +707,9 @@ def test_short_url_components_and_keys_do_not_corrupt_unrelated_text() -> None:
 
 def test_short_secret_and_userinfo_do_not_corrupt_endpoint_id(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: True)
     url = "wss://a:b@example.invalid:8443/v1/cnp"
     expected = endpoint_id(url)
     ui = PyClashBotUI.__new__(PyClashBotUI)
@@ -672,7 +746,9 @@ def test_short_secret_and_userinfo_do_not_corrupt_endpoint_id(
 
 def test_span_redaction_survives_reserved_values_across_paths(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: True)
     expected = endpoint_id(ADVERSARIAL_URL)
     ui = PyClashBotUI.__new__(PyClashBotUI)
     ui.remote_play_var = cast("tk.BooleanVar", _FakeVar(True))

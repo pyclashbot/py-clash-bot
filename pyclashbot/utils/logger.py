@@ -60,7 +60,13 @@ _REQUEST_LINE = re.compile(
 
 
 def _redact_log_text(text: str) -> str:
-    """Strip credentials and endpoints from a record before it reaches a handler."""
+    """Strip credentials and endpoints from a record before it reaches a handler.
+
+    This is the global safety net, not the full redactor: it handles scheme-prefixed
+    URLs and bearer credentials, plus handshake headers/lines. Bare hosts, URL paths
+    and query strings survive here by design; :class:`RemotePlaySource` applies
+    :class:`~pyclashbot.utils.redaction.RedactionValues` to its own log lines first.
+    """
     try:
         text = _AUTHORIZATION_HEADER.sub(REDACTED, text)
         text = _HOST_HEADER.sub(rf"\1{REDACTED}", text)
