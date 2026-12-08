@@ -294,7 +294,7 @@ class EmuctlController(BaseEmulatorController):
                 adb_server_port=adb_server_port,
             )
             session.open()
-        except (EmuctlError, OSError, AttributeError) as exc:
+        except (EmuctlError, OSError, AttributeError, ImportError) as exc:
             self.logger.log(f"Fast ADB session unusable ({exc}); using the emuctl facade.")
             if session is not None:
                 with contextlib.suppress(Exception):
