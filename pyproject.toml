@@ -31,7 +31,7 @@ dependencies = [
 # (pyclashbot/emuctl#36) so the optional fast path is available; replace it with
 # a version range once that PR merges and is published.
 headless = [
-    "emuctl @ git+https://github.com/pyclashbot/emuctl@55ce48df67d5e7512496ccb06b887d7f1ffd90f4",
+    "emuctl @ git+https://github.com/pyclashbot/emuctl@40d168887668c165ced3ab165adcbc69ad8b005b",
 ]
 
 [tool.setuptools.packages.find]
