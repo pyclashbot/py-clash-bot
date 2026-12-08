@@ -7,12 +7,14 @@ injects a fake facade so the suite runs on a bare checkout.
 from __future__ import annotations
 
 import base64
+import enum
 import os
 import subprocess
 import sys
 import time
 import types
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
@@ -60,6 +62,84 @@ def _png(bgr: tuple[int, int, int] = (10, 20, 30), size: tuple[int, int] = (FRAM
     ok, encoded = cv2.imencode(".png", frame)
     assert ok
     return encoded.tobytes()
+
+
+class _FakeFrameFormat(enum.StrEnum):
+    """Stand-in for emuctl's FrameFormat (StrEnum, value-carrying)."""
+
+    BGRA = "bgra"
+    BGR = "bgr"
+    PNG = "png"
+
+
+class _FakeCapability(enum.StrEnum):
+    RAW_SCREENSHOT = "raw_screenshot"
+    DIRECT_TOUCH = "direct_touch"
+
+
+@dataclass
+class _FakeFrame:
+    data: bytes
+    width: int
+    height: int
+    format: _FakeFrameFormat
+
+
+def _bgra_frame(
+    bgra: tuple[int, int, int, int] = (10, 20, 30, 255),
+    size: tuple[int, int] = (FRAME_WIDTH, FRAME_HEIGHT),
+) -> _FakeFrame:
+    width, height = size
+    return _FakeFrame(bytes(bgra) * (width * height), width, height, _FakeFrameFormat.BGRA)
+
+
+def _png_frame(
+    bgr: tuple[int, int, int] = (10, 20, 30),
+    size: tuple[int, int] = (FRAME_WIDTH, FRAME_HEIGHT),
+) -> _FakeFrame:
+    width, height = size
+    return _FakeFrame(_png(bgr, size), width, height, _FakeFrameFormat.PNG)
+
+
+class _FakeFastSession:
+    """Duck-typed emuctl fast session: serves canned frames, records taps."""
+
+    def __init__(
+        self,
+        *,
+        frames: list[_FakeFrame] | None = None,
+        screenshot_error: Exception | None = None,
+        tap_error: Exception | None = None,
+        capabilities: tuple[_FakeCapability, ...] = (_FakeCapability.RAW_SCREENSHOT,),
+        events: list[Any] | None = None,
+    ) -> None:
+        self.frames = list(frames or [])
+        self.screenshot_error = screenshot_error
+        self.tap_error = tap_error
+        self.capabilities = frozenset(capabilities)
+        self.events = events if events is not None else []
+        self.calls: list[tuple] = []
+        self.close_calls = 0
+
+    def open(self) -> None:
+        self.calls.append(("open",))
+
+    def screenshot(self) -> _FakeFrame:
+        self.calls.append(("screenshot",))
+        if self.screenshot_error is not None:
+            raise self.screenshot_error
+        assert self.frames, "no fast frames configured"
+        return self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+
+    def tap(self, x: int, y: int) -> None:
+        self.calls.append(("tap", x, y))
+        self.events.append(("tap", x, y))
+        if self.tap_error is not None:
+            raise self.tap_error
+
+    def close(self) -> None:
+        self.close_calls += 1
+        self.events.append("fast-close")
 
 
 class _FakeFacade:
@@ -126,10 +206,19 @@ def _controller(
     monkeypatch: pytest.MonkeyPatch,
     facade: _FakeFacade | None = None,
     *,
+    fast_session: _FakeFastSession | None = None,
     ready_timeout: float = emuctl_adapter.DEFAULT_READY_TIMEOUT_SECONDS,
 ) -> tuple[emuctl_adapter.EmuctlController, _FakeFacade]:
     fake = facade if facade is not None else _FakeFacade()
-    controller = emuctl_adapter.EmuctlController(_RecordingLogger(), facade=fake, ready_timeout=ready_timeout)
+    controller = emuctl_adapter.EmuctlController(
+        _RecordingLogger(),
+        facade=fake,
+        fast_session=fast_session,
+        # Keep the fast path off unless a test injects a session: the real
+        # constructor would otherwise open (or try to open) a live one.
+        use_fast_session=fast_session is not None,
+        ready_timeout=ready_timeout,
+    )
     return controller, fake
 
 
@@ -166,6 +255,271 @@ def test_wrong_frame_size_warns_once(monkeypatch: pytest.MonkeyPatch) -> None:
     warnings = [line for line in logger.lines if "expected 419x633" in line]
     assert len(warnings) == 1
     assert "100x100" in warnings[0]
+
+
+# ── optional fast session ─────────────────────────────────────────────────────
+
+
+def test_fast_bgra_frame_skips_cv2_decode(monkeypatch: pytest.MonkeyPatch) -> None:
+    fast = _FakeFastSession(frames=[_bgra_frame((10, 20, 30, 255))])
+    controller, facade = _controller(monkeypatch, fast_session=fast)
+
+    def _no_decode(*args: object, **kwargs: object) -> object:
+        raise AssertionError("raw BGRA frames must not be decoded")
+
+    monkeypatch.setattr(emuctl_adapter.cv2, "imdecode", _no_decode)
+
+    image = controller.screenshot()
+
+    assert image.shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
+    assert image[0, 0].tolist() == [10, 20, 30]  # BGR, alpha dropped
+    assert image.flags["C_CONTIGUOUS"]
+    assert ("screenshot",) not in facade.calls
+
+
+def test_fast_png_frame_decodes_like_the_facade(monkeypatch: pytest.MonkeyPatch) -> None:
+    fast = _FakeFastSession(frames=[_png_frame((11, 22, 33))])
+    controller, facade = _controller(monkeypatch, fast_session=fast)
+
+    image = controller.screenshot()
+
+    assert image.shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
+    assert image[0, 0].tolist() == [11, 22, 33]
+    assert ("screenshot",) not in facade.calls
+
+
+def test_fast_screenshot_failure_falls_back_and_stays_on_the_facade(monkeypatch: pytest.MonkeyPatch) -> None:
+    fast = _FakeFastSession(screenshot_error=RuntimeError("shell died"))
+    controller, facade = _controller(monkeypatch, fast_session=fast)
+    logger = controller.logger
+    assert isinstance(logger, _RecordingLogger)
+
+    first = controller.screenshot()
+    second = controller.screenshot()
+
+    assert first.shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
+    assert second.shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
+    assert facade.calls.count(("screenshot",)) == 2
+    assert fast.calls.count(("screenshot",)) == 1
+    assert fast.close_calls == 1
+    assert controller.fast_capabilities == frozenset()
+    dropped = [line for line in logger.lines if "Fast ADB session disabled" in line]
+    assert len(dropped) == 1
+
+
+def test_frame_to_bgr_accepts_real_emuctl_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    fast_lib = pytest.importorskip("emuctl.fast")
+    controller, _ = _controller(monkeypatch)
+
+    bgra = fast_lib.Frame(
+        data=bytes((10, 20, 30, 255)) * (FRAME_WIDTH * FRAME_HEIGHT),
+        width=FRAME_WIDTH,
+        height=FRAME_HEIGHT,
+        format=fast_lib.FrameFormat.BGRA,
+    )
+    image = controller._frame_to_bgr(bgra)
+    assert image.shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
+    assert image[0, 0].tolist() == [10, 20, 30]
+
+    bgr = fast_lib.Frame(
+        data=bytes((40, 50, 60)) * (FRAME_WIDTH * FRAME_HEIGHT),
+        width=FRAME_WIDTH,
+        height=FRAME_HEIGHT,
+        format=fast_lib.FrameFormat.BGR,
+    )
+    image = controller._frame_to_bgr(bgr)
+    assert image.shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
+    assert image[0, 0].tolist() == [40, 50, 60]
+
+
+def test_fast_capabilities_surface_negotiated_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    fast = _FakeFastSession(
+        frames=[_bgra_frame()],
+        capabilities=(_FakeCapability.RAW_SCREENSHOT, _FakeCapability.DIRECT_TOUCH),
+    )
+    controller, _ = _controller(monkeypatch, fast_session=fast)
+
+    assert controller.fast_capabilities == frozenset({"raw_screenshot", "direct_touch"})
+
+
+def test_play_card_uses_two_fast_taps_with_the_placement_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[object] = []
+    fast = _FakeFastSession(frames=[_bgra_frame()], events=events)
+    controller, facade = _controller(monkeypatch, fast_session=fast)
+    monkeypatch.setattr(emuctl_adapter.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+
+    controller.play_card((100, 200), (150, 320))
+
+    assert events == [("tap", 100, 200), ("sleep", emuctl_adapter.CARD_TO_PLACEMENT_GAP_S), ("tap", 150, 320)]
+    assert emuctl_adapter.CARD_TO_PLACEMENT_GAP_S == 0.06
+    assert facade.calls == []
+
+
+def test_play_card_falls_back_to_the_facade_when_a_fast_tap_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[object] = []
+    fast = _FakeFastSession(frames=[_bgra_frame()], tap_error=RuntimeError("writer closed"), events=events)
+    controller, facade = _controller(monkeypatch, fast_session=fast)
+    monkeypatch.setattr(emuctl_adapter.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+
+    controller.play_card((100, 200), (150, 320))
+
+    assert facade.calls.count(("click", 100, 200, 1, 0.0)) == 1
+    assert facade.calls.count(("click", 150, 320, 1, 0.0)) == 1
+    assert events == [("tap", 100, 200), "fast-close", ("sleep", emuctl_adapter.CARD_TO_PLACEMENT_GAP_S)]
+    assert controller.fast_capabilities == frozenset()
+
+    # Once dropped, later plays go straight to the facade.
+    controller.play_card((1, 2), (3, 4))
+    assert fast.calls.count(("tap", 1, 2)) == 0
+    assert facade.calls.count(("click", 1, 2, 1, 0.0)) == 1
+
+
+def test_click_still_uses_the_facade_with_a_fast_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    fast = _FakeFastSession(frames=[_bgra_frame()])
+    controller, facade = _controller(monkeypatch, fast_session=fast)
+
+    controller.click(12, 34)
+
+    assert ("click", 12, 34, 1, 0.0) in facade.calls
+    assert fast.calls == []
+
+
+def test_stop_closes_the_fast_session_before_the_facade(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    fast = _FakeFastSession(frames=[_bgra_frame()], events=order)
+    controller, facade = _controller(monkeypatch, fast_session=fast)
+
+    original_close = facade.close
+
+    def _closing_facade() -> None:
+        order.append("facade-close")
+        original_close()
+
+    monkeypatch.setattr(facade, "close", _closing_facade)
+    controller.stop()
+    controller.stop()
+
+    assert order == ["fast-close", "facade-close"]
+    assert facade.close_calls == 1
+    assert controller._fast is None
+
+
+def test_injected_fast_session_never_imports_emuctl(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(sys.modules, "emuctl", raising=False)
+    _controller(monkeypatch, fast_session=_FakeFastSession(frames=[_bgra_frame()]))
+    assert "emuctl" not in sys.modules
+
+
+def test_fast_open_failure_keeps_the_facade(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeEmuctlError(Exception):
+        pass
+
+    opened: list[tuple[str, dict[str, object]]] = []
+
+    def failing_open(serial: str, **kwargs: object) -> object:
+        opened.append((serial, kwargs))
+        raise _FakeEmuctlError("no shell")
+
+    emuctl_module = types.ModuleType("emuctl")
+    errors_module = types.ModuleType("emuctl.errors")
+    setattr(errors_module, "EmuctlError", _FakeEmuctlError)
+    fast_module = types.ModuleType("emuctl.fast")
+    setattr(fast_module, "open_session_sync", failing_open)
+    monkeypatch.setitem(sys.modules, "emuctl", emuctl_module)
+    monkeypatch.setitem(sys.modules, "emuctl.errors", errors_module)
+    monkeypatch.setitem(sys.modules, "emuctl.fast", fast_module)
+
+    facade = _FakeFacade()
+    logger = _RecordingLogger()
+    controller = emuctl_adapter.EmuctlController(
+        logger,
+        device_serial="127.0.0.1:5582",
+        facade=facade,
+        use_fast_session=True,
+    )
+
+    assert controller.fast_capabilities == frozenset()
+    assert opened == [("127.0.0.1:5582", {"adb_path": None, "adb_server_port": None})]
+    assert any("Fast ADB session unusable" in line for line in logger.lines)
+    assert controller.screenshot().shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
+
+
+def test_fast_session_is_opened_for_the_target_serial(monkeypatch: pytest.MonkeyPatch) -> None:
+    fast = _FakeFastSession(frames=[_bgra_frame()])
+    opened: list[tuple[str, dict[str, object]]] = []
+
+    def fake_open(serial: str, **kwargs: object) -> _FakeFastSession:
+        opened.append((serial, kwargs))
+        return fast
+
+    fast_module = types.ModuleType("emuctl.fast")
+    setattr(fast_module, "open_session_sync", fake_open)
+    errors_module = types.ModuleType("emuctl.errors")
+    setattr(errors_module, "EmuctlError", RuntimeError)
+    monkeypatch.setitem(sys.modules, "emuctl", types.ModuleType("emuctl"))
+    monkeypatch.setitem(sys.modules, "emuctl.errors", errors_module)
+    monkeypatch.setitem(sys.modules, "emuctl.fast", fast_module)
+
+    controller = emuctl_adapter.EmuctlController(
+        _RecordingLogger(),
+        device_serial="127.0.0.1:5582",
+        facade=_FakeFacade(),
+        adb_path="/custom/adb",
+        adb_server_port=5037,
+    )
+
+    assert opened == [("127.0.0.1:5582", {"adb_path": "/custom/adb", "adb_server_port": 5037})]
+    assert ("open",) in fast.calls
+    assert controller.fast_capabilities == frozenset({"raw_screenshot"})
+    assert controller.screenshot()[0, 0].tolist() == [10, 20, 30]
+
+    controller.stop()
+    assert fast.close_calls == 1
+
+
+# ── vendor adb pinning ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("serial", "env_var", "relative", "server_port"),
+    [
+        ("127.0.0.1:21503", "ProgramFiles", "Microvirt/MEmu/adb.exe", 21503),
+        ("127.0.0.1:5041", "ProgramFiles", "BlueStacks_nxt/HD-Adb.exe", 5041),
+    ],
+)
+def test_vendor_adb_is_pinned_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    serial: str,
+    env_var: str,
+    relative: str,
+    server_port: int,
+) -> None:
+    root = tmp_path / "ProgramFiles"
+    binary = root / relative
+    binary.parent.mkdir(parents=True)
+    binary.write_text("", encoding="utf-8")
+    monkeypatch.setattr(emuctl_adapter, "is_windows", lambda: True)
+    monkeypatch.setenv(env_var, str(root))
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+
+    assert emuctl_adapter._resolve_vendor_adb(serial, None, None) == (str(binary), server_port)
+
+
+def test_vendor_adb_pinning_never_overrides_explicit_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emuctl_adapter, "is_windows", lambda: True)
+
+    assert emuctl_adapter._resolve_vendor_adb("127.0.0.1:21503", "/custom/adb", 5037) == ("/custom/adb", 5037)
+
+
+def test_vendor_adb_is_not_pinned_off_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emuctl_adapter, "is_windows", lambda: False)
+    monkeypatch.setenv("ProgramFiles", "/somewhere")
+
+    assert emuctl_adapter._resolve_vendor_adb("127.0.0.1:21503", None, None) == (None, None)
+    # Unknown ports are left alone too.
+    monkeypatch.setattr(emuctl_adapter, "is_windows", lambda: True)
+    assert emuctl_adapter._resolve_vendor_adb("127.0.0.1:5582", None, None) == (None, None)
 
 
 # ── input mapping ─────────────────────────────────────────────────────────────
@@ -380,6 +734,7 @@ def test_real_facade_against_fake_adb_shim(tmp_path: Path) -> None:
         _RecordingLogger(),
         device_serial="127.0.0.1:5555",
         adb_path=str(shim),
+        use_fast_session=False,  # this test pins the facade's adb traffic
         ready_timeout=5.0,
     )
 

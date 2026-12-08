@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,11 @@ if TYPE_CHECKING:
     from pyclashbot.utils.logger import Logger
 
 CLASH_ROYALE_PACKAGE = "com.supercell.clashroyale"
+
+# Delay between selecting a hand card and tapping its placement point. Long
+# enough for the game to register the drag start, short enough that the deploy
+# is not visibly late.
+CARD_TO_PLACEMENT_GAP_S = 0.06
 
 # Optional caller-supplied readiness predicate. The bot passes its main-menu
 # detector; adapters may use it in place of their built-in readiness check.
@@ -126,11 +132,28 @@ class BaseEmulatorController:
         """
         raise NotImplementedError
 
-    def click(self, x_coord: int, y_coord: int, clicks: int, interval: float):
+    def click(
+        self,
+        x_coord: int,
+        y_coord: int,
+        clicks: int = 1,
+        interval: float = 0.0,
+    ):
         """
         This method is used to click on the emulator screen.
         """
         raise NotImplementedError
+
+    def play_card(self, hand: tuple[int, int], play: tuple[int, int]) -> None:
+        """Select a hand card, then place it on the arena.
+
+        Fight plays go through this instead of two bare ``click()`` calls so the
+        card-select -> placement gap is explicit (and tunable in one place).
+        Menus keep using ``click()``.
+        """
+        self.click(*hand)
+        time.sleep(CARD_TO_PLACEMENT_GAP_S)
+        self.click(*play)
 
     def swipe(
         self,
