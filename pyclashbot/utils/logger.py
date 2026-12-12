@@ -52,7 +52,9 @@ _THIRD_PARTY_LOGGERS = (
     "clashnet.client",
 )
 
-_AUTHORIZATION_HEADER = re.compile(r"(?i)\bauthorization\s*:\s*[^\r\n]*")
+_AUTHORIZATION_HEADER = re.compile(
+    r"(?i)\bauthorization\b['\"]?\s*:\s*(?:['\"][^\r\n]*?['\"]|[^\r\n]*)",
+)
 _HOST_HEADER = re.compile(r"(?im)^(\s*(?:[<>]\s*)?host\s*:\s*)[^\r\n]*")
 _REQUEST_LINE = re.compile(
     r"(?im)^(\s*(?:[<>]\s*)?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)\S+",
@@ -348,7 +350,9 @@ class Logger:
         logging.info(log_message)
         if self._console_enabled:
             time_string = self.calc_time_since_start()
-            print(f"[{self.current_state}] [{time_string}] {message}")
+            # The console is a raw stdout sink outside the logging filter, so it
+            # needs the same credential redaction as the log handlers.
+            print(f"[{self.current_state}] [{time_string}] {_redact_log_text(str(message))}")
 
     def calc_time_since_start(self) -> str:
         """Calculate time since start of bot using logger's
