@@ -27,10 +27,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Temporary: emuctl is not on PyPI yet, so pin the pushed sync-facade commit.
-# Replace with a version range (`emuctl>=x,<y`) once it is published.
+# Temporary: emuctl is not on PyPI yet. This pins the FastAdbSession branch
+# (pyclashbot/emuctl#36) so the optional fast path is available; replace it with
+# a version range once that PR merges and is published.
 headless = [
-    "emuctl @ git+https://github.com/pyclashbot/emuctl@4352465f1302ac2ec2a63f5e11bd61c304d2c474",
+    "emuctl @ git+https://github.com/pyclashbot/emuctl@cbc1c6f7c236403aa7a29afd8604ff60203ea071",
 ]
 
 [tool.setuptools.packages.find]
@@ -114,7 +115,7 @@ python-version = "3.12"
 [tool.ty.analysis]
 # Build-time deps used by scripts/ live in the `build` dependency group
 # (platform-gated), which isn't installed in the default dev venv.
-allowed-unresolved-imports = ["cx_Freeze", "PyInstaller.**", "requests", "emuctl"]
+allowed-unresolved-imports = ["cx_Freeze", "PyInstaller.**", "requests", "emuctl", "emuctl.**"]
 
 # ttkbootstrap >=1.18 ships stubs covering bootstyle= on its widgets, but calls
 # through tkinter base types (e.g. Misc.configure(foreground=...)) still hit
