@@ -91,9 +91,10 @@ def _resolve_transport(
 ) -> tuple[str | None, int | None]:
     """Resolve the vendor adb client/server through emuctl.
 
-    emuctl owns the MEmu/BlueStacks port mapping and its stdlib parsing; this
-    adapter only forwards explicit caller values (which win) and receives the
-    resolved pair. An older emuctl without the helper keeps the caller values.
+    emuctl owns vendor-binary discovery and its stdlib parsing; the server port
+    is never inferred from a device serial. This adapter only forwards explicit
+    caller values (which win) and receives the resolved pair. An older emuctl
+    without the helper keeps the caller values.
     """
     try:
         from emuctl import resolve_vendor_adb
