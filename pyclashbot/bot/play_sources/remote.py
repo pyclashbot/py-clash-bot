@@ -513,11 +513,11 @@ class RemotePlaySource:
                 self._transient_error_count = 0
             elif self._transient_error_count >= _MAX_CONSECUTIVE_TRANSIENT_ERRORS:
                 raise RemotePlaySourceUpstreamError(self._upstream_failure_message())
-            if messages:
+            if self._has_recent_message(messages, now):
                 self._last_message_at = now
             elif now - self._last_message_at > self.response_timeout_s:
                 raise TimeoutError(
-                    f"no remote message for {now - self._last_message_at:.1f}s",
+                    f"no usable remote message for {now - self._last_message_at:.1f}s",
                 )
 
             if self._client is None or not self._client.connected:
@@ -891,6 +891,29 @@ class RemotePlaySource:
             # sub-rectangle is safe to click.
             return clamp_to_playable((x, y))
         return None
+
+    def _has_recent_message(
+        self,
+        messages: list[DecodedPlayMessage | DecodedErrorMessage],
+        now: float,
+    ) -> bool:
+        """True when the server replied for a frame still inside the window.
+
+        Only a usable reply counts as liveness; replies that are already too old
+        to act on must not keep the response timeout from firing forever.
+        """
+        for message in messages:
+            if _is_error_message(message):
+                return True
+            if not _is_play_message(message):
+                continue
+            message_seq = message.get("seq")
+            if message_seq is None:
+                return True
+            sent = self._sent_at.get(message_seq)
+            if sent is None or now - sent <= self.stale_after_s:
+                return True
+        return False
 
     def _prune_sent_at(self) -> None:
         if len(self._sent_at) <= 64:
