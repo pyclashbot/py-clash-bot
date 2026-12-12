@@ -89,7 +89,7 @@ wheels = [
 [[package]]
 name = "clash-net-lib"
 version = "0.3.0"
-source = { git = "https://github.com/pyclashbot/clash-net-lib?rev=d36b38ef9e632f88750d3644b34e85f0ff821eff#d36b38ef9e632f88750d3644b34e85f0ff821eff" }
+source = { git = "https://github.com/pyclashbot/clash-net-lib?rev=3df1c144a5e39d877f5ad4587e87b3c32bf8cb5c#3df1c144a5e39d877f5ad4587e87b3c32bf8cb5c" }
 
 [package.optional-dependencies]
 client = [
@@ -369,7 +369,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "clash-net-lib", extras = ["client"], marker = "extra == 'remote'", git = "https://github.com/pyclashbot/clash-net-lib?rev=d36b38ef9e632f88750d3644b34e85f0ff821eff" },
+    { name = "clash-net-lib", extras = ["client"], marker = "extra == 'remote'", git = "https://github.com/pyclashbot/clash-net-lib?rev=3df1c144a5e39d877f5ad4587e87b3c32bf8cb5c" },
     { name = "emuctl", marker = "extra == 'headless'", git = "https://github.com/pyclashbot/emuctl?rev=4352465f1302ac2ec2a63f5e11bd61c304d2c474" },
     { name = "numpy", specifier = ">=2.2.1,<3" },
     { name = "opencv-python", specifier = ">=4.9.0,<6" },
