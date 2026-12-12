@@ -27,8 +27,8 @@ stay on ``click()``.
 from __future__ import annotations
 
 import contextlib
-import os
 import time
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol
 
 import cv2
@@ -36,16 +36,16 @@ import numpy as np
 
 from pyclashbot.emulators.adb_base import validate_device_serial
 from pyclashbot.emulators.base import (
-    CARD_TO_PLACEMENT_GAP_S,
     CLASH_ROYALE_PACKAGE,
     BaseEmulatorController,
+    CardTap,
     EmulatorNotReadyError,
     ReadyCheck,
 )
-from pyclashbot.utils.platform import Platform, is_windows
+from pyclashbot.utils.platform import Platform
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     from pyclashbot.utils.logger import Logger
 
@@ -55,71 +55,24 @@ REQUIRED_WIDTH = 419
 REQUIRED_HEIGHT = 633
 REQUIRED_DENSITY = 160
 
-# Vendor-bundled adb clients, keyed by the adb server port they expose. Pin
-# these on Windows so the fast session reuses the emulator's own server instead
-# of starting a second `adb` server (which would never see the guest).
-_VENDOR_ADB_BY_PORT: dict[int, tuple[tuple[str, str], ...]] = {
-    21503: (
-        ("ProgramFiles", "Microvirt\\MEmu\\adb.exe"),
-        ("ProgramFiles(x86)", "Microvirt\\MEmu\\adb.exe"),
-    ),
-    5041: (
-        ("ProgramFiles", "BlueStacks_nxt\\HD-Adb.exe"),
-        ("ProgramFiles(x86)", "BlueStacks_nxt\\HD-Adb.exe"),
-    ),
-}
 
-
-def _serial_port(serial: str) -> int | None:
-    """Return the numeric port of a ``host:port`` serial, or None."""
-    _, sep, port = serial.rpartition(":")
-    if not sep:
-        return None
-    try:
-        return int(port)
-    except ValueError:
-        return None
-
-
-def _vendor_adb_binary(candidates: tuple[tuple[str, str], ...]) -> str | None:
-    """First existing vendor adb binary among the Program Files candidates."""
-    for env_var, relative in candidates:
-        root = os.environ.get(env_var)
-        if not root:
-            continue
-        # The relative part is a Windows path; split it so the existence check
-        # also works when this helper is exercised on a POSIX test runner.
-        path = os.path.join(root, *relative.split("\\"))
-        if os.path.isfile(path):
-            return path
-    return None
-
-
-def _resolve_vendor_adb(
+def _resolve_transport(
     serial: str,
     adb_path: str | None,
     adb_server_port: int | None,
 ) -> tuple[str | None, int | None]:
-    """Pin the emulator vendor's own adb binary/server on Windows.
+    """Resolve the vendor adb client/server through emuctl.
 
-    Explicit caller values always win, each independently: a caller-supplied
-    ``adb_path`` is never replaced and a caller-supplied server port is never
-    overridden. MEmu guests listen on 21503 and BlueStacks on 5041; matching the
-    serial's port to a vendor lets the fast session talk to that vendor's
-    already-running server instead of spawning a second one. The binary is only
-    returned when it exists on disk — the port is pinned regardless, since a
-    stock adb client can still drive the vendor server. No pymemuc or vendor
-    module is imported.
+    emuctl owns the MEmu/BlueStacks port mapping and its stdlib parsing; this
+    adapter only forwards explicit caller values (which win) and receives the
+    resolved pair. An older emuctl without the helper keeps the caller values.
     """
-    if not is_windows():
+    try:
+        from emuctl import resolve_vendor_adb
+    except ImportError:
         return adb_path, adb_server_port
-    port = _serial_port(serial)
-    candidates = _VENDOR_ADB_BY_PORT.get(port) if port is not None else None
-    if candidates is None:
-        return adb_path, adb_server_port
-    path = adb_path if adb_path is not None else _vendor_adb_binary(candidates)
-    server_port = adb_server_port if adb_server_port is not None else port
-    return path, server_port
+    transport = resolve_vendor_adb(serial, path=adb_path, server_port=adb_server_port)
+    return transport.path, transport.server_port
 
 
 class _Probe(Protocol):
@@ -244,7 +197,9 @@ class EmuctlController(BaseEmulatorController):
 
         # Reuse the vendor's adb server on Windows when the caller passed no
         # explicit transport. Applies to both the facade and the fast session.
-        adb_path, adb_server_port = _resolve_vendor_adb(self._serial, adb_path, adb_server_port)
+        # An injected facade (tests) is already connected, so skip the import.
+        if facade is None:
+            adb_path, adb_server_port = _resolve_transport(self._serial, adb_path, adb_server_port)
 
         self.logger.change_status(f"Connecting to emuctl target {self.target}...")
         self._facade = (
@@ -446,20 +401,35 @@ class EmuctlController(BaseEmulatorController):
         """
         self._facade.click(x_coord, y_coord, count=max(1, clicks), interval=interval)
 
-    def play_card(self, hand: tuple[int, int], play: tuple[int, int]) -> None:
-        """Select the card and place it, using fast taps when available."""
+    @contextmanager
+    def card_play(self) -> Iterator[CardTap]:
+        """Yield the fast-session tap, falling back to the facade.
+
+        emuctl knows taps, not card-play semantics: ``BaseEmulatorController``
+        owns the select -> gap -> place sequence and calls this context for the
+        transport. A tap failure drops the fast session and completes on the
+        facade so the play is never lost.
+        """
         session = self._fast
-        if session is not None:
-            try:
-                session.tap(*hand)
-                time.sleep(CARD_TO_PLACEMENT_GAP_S)
-                session.tap(*play)
+        if session is None:
+            yield self._facade_tap
+            return
+
+        def tap(x_coord: int, y_coord: int) -> None:
+            if self._fast is not session:
+                self._facade_tap(x_coord, y_coord)
                 return
+            try:
+                session.tap(x_coord, y_coord)
             except Exception as exc:
-                self._disable_fast(f"play_card raised {type(exc).__name__}: {exc}")
-        self.click(*hand)
-        time.sleep(CARD_TO_PLACEMENT_GAP_S)
-        self.click(*play)
+                self._disable_fast(f"card play raised {type(exc).__name__}: {exc}")
+                self._facade_tap(x_coord, y_coord)
+
+        yield tap
+
+    def _facade_tap(self, x_coord: int, y_coord: int) -> None:
+        """One facade click with the adapter's default count/interval."""
+        self._facade.click(x_coord, y_coord)
 
     def swipe(self, x_coord1: int, y_coord1: int, x_coord2: int, y_coord2: int) -> None:
         self._facade.swipe(x_coord1, y_coord1, x_coord2, y_coord2)

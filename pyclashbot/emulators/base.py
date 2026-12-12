@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -9,9 +10,15 @@ import numpy as np
 from pyclashbot.utils.platform import CURRENT_PLATFORM, Platform
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pyclashbot.utils.logger import Logger
 
 CLASH_ROYALE_PACKAGE = "com.supercell.clashroyale"
+
+# One absolute device-pixel tap: the transport primitive a card play is built
+# from. Adapters with a faster touch path yield their own via ``card_play``.
+CardTap = Callable[[int, int], None]
 
 # Delay between selecting a hand card and tapping its placement point. Long
 # enough for the game to register the drag start, short enough that the deploy
@@ -144,6 +151,21 @@ class BaseEmulatorController:
         """
         raise NotImplementedError
 
+    @contextmanager
+    def card_play(self) -> Iterator[CardTap]:
+        """Yield the tap primitive used by one card play.
+
+        The default is a plain ``click()``. An adapter with a faster touch path
+        (the emuctl fast session) overrides this context to yield its tap; the
+        card-select -> placement sequencing stays in ``play_card`` below, so
+        adapters never need to know what a card play means.
+        """
+        yield self._tap
+
+    def _tap(self, x_coord: int, y_coord: int) -> None:
+        """One absolute tap for a card play; overridable transport seam."""
+        self.click(x_coord, y_coord)
+
     def play_card(self, hand: tuple[int, int], play: tuple[int, int]) -> None:
         """Select a hand card, then place it on the arena.
 
@@ -151,9 +173,10 @@ class BaseEmulatorController:
         card-select -> placement gap is explicit (and tunable in one place).
         Menus keep using ``click()``.
         """
-        self.click(*hand)
-        time.sleep(CARD_TO_PLACEMENT_GAP_S)
-        self.click(*play)
+        with self.card_play() as tap:
+            tap(*hand)
+            time.sleep(CARD_TO_PLACEMENT_GAP_S)
+            tap(*play)
 
     def swipe(
         self,

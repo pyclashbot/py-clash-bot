@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 import pytest
 
+from pyclashbot.emulators import base
 from pyclashbot.emulators import emuctl as emuctl_adapter
 from pyclashbot.emulators.base import CLASH_ROYALE_PACKAGE, EmulatorNotReadyError
 from pyclashbot.utils.logger import Logger
@@ -346,12 +347,12 @@ def test_play_card_uses_two_fast_taps_with_the_placement_gap(monkeypatch: pytest
     events: list[object] = []
     fast = _FakeFastSession(frames=[_bgra_frame()], events=events)
     controller, facade = _controller(monkeypatch, fast_session=fast)
-    monkeypatch.setattr(emuctl_adapter.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+    monkeypatch.setattr(base.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
 
     controller.play_card((100, 200), (150, 320))
 
-    assert events == [("tap", 100, 200), ("sleep", emuctl_adapter.CARD_TO_PLACEMENT_GAP_S), ("tap", 150, 320)]
-    assert emuctl_adapter.CARD_TO_PLACEMENT_GAP_S == 0.06
+    assert events == [("tap", 100, 200), ("sleep", base.CARD_TO_PLACEMENT_GAP_S), ("tap", 150, 320)]
+    assert base.CARD_TO_PLACEMENT_GAP_S == 0.06
     assert facade.calls == []
 
 
@@ -359,13 +360,13 @@ def test_play_card_falls_back_to_the_facade_when_a_fast_tap_fails(monkeypatch: p
     events: list[object] = []
     fast = _FakeFastSession(frames=[_bgra_frame()], tap_error=RuntimeError("writer closed"), events=events)
     controller, facade = _controller(monkeypatch, fast_session=fast)
-    monkeypatch.setattr(emuctl_adapter.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+    monkeypatch.setattr(base.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
 
     controller.play_card((100, 200), (150, 320))
 
     assert facade.calls.count(("click", 100, 200, 1, 0.0)) == 1
     assert facade.calls.count(("click", 150, 320, 1, 0.0)) == 1
-    assert events == [("tap", 100, 200), "fast-close", ("sleep", emuctl_adapter.CARD_TO_PLACEMENT_GAP_S)]
+    assert events == [("tap", 100, 200), "fast-close", ("sleep", base.CARD_TO_PLACEMENT_GAP_S)]
     assert controller.fast_capabilities == frozenset()
 
     # Once dropped, later plays go straight to the facade.
@@ -477,49 +478,42 @@ def test_fast_session_is_opened_for_the_target_serial(monkeypatch: pytest.Monkey
     assert fast.close_calls == 1
 
 
-# ── vendor adb pinning ────────────────────────────────────────────────────────
+# ── transport resolution ──────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    ("serial", "env_var", "relative", "server_port"),
-    [
-        ("127.0.0.1:21503", "ProgramFiles", "Microvirt/MEmu/adb.exe", 21503),
-        ("127.0.0.1:5041", "ProgramFiles", "BlueStacks_nxt/HD-Adb.exe", 5041),
-    ],
-)
-def test_vendor_adb_is_pinned_on_windows(
+def test_transport_resolution_is_delegated_to_emuctl(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str | None, int | None]] = []
+
+    class _Transport:
+        path = "/vendor/adb"
+        server_port = 21503
+
+    def fake_resolve(serial: str, *, path: str | None = None, server_port: int | None = None) -> _Transport:
+        calls.append((serial, path, server_port))
+        return _Transport()
+
+    module = types.ModuleType("emuctl")
+    setattr(module, "resolve_vendor_adb", fake_resolve)
+    monkeypatch.setitem(sys.modules, "emuctl", module)
+
+    assert emuctl_adapter._resolve_transport("127.0.0.1:21503", None, None) == ("/vendor/adb", 21503)
+    assert calls == [("127.0.0.1:21503", None, None)]
+
+
+def test_transport_resolution_without_the_emuctl_helper_keeps_caller_values(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    serial: str,
-    env_var: str,
-    relative: str,
-    server_port: int,
 ) -> None:
-    root = tmp_path / "ProgramFiles"
-    binary = root / relative
-    binary.parent.mkdir(parents=True)
-    binary.write_text("", encoding="utf-8")
-    monkeypatch.setattr(emuctl_adapter, "is_windows", lambda: True)
-    monkeypatch.setenv(env_var, str(root))
-    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    monkeypatch.setitem(sys.modules, "emuctl", types.ModuleType("emuctl"))
 
-    assert emuctl_adapter._resolve_vendor_adb(serial, None, None) == (str(binary), server_port)
+    assert emuctl_adapter._resolve_transport("127.0.0.1:21503", "/custom/adb", 5037) == (
+        "/custom/adb",
+        5037,
+    )
 
 
-def test_vendor_adb_pinning_never_overrides_explicit_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(emuctl_adapter, "is_windows", lambda: True)
-
-    assert emuctl_adapter._resolve_vendor_adb("127.0.0.1:21503", "/custom/adb", 5037) == ("/custom/adb", 5037)
-
-
-def test_vendor_adb_is_not_pinned_off_windows(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(emuctl_adapter, "is_windows", lambda: False)
-    monkeypatch.setenv("ProgramFiles", "/somewhere")
-
-    assert emuctl_adapter._resolve_vendor_adb("127.0.0.1:21503", None, None) == (None, None)
-    # Unknown ports are left alone too.
-    monkeypatch.setattr(emuctl_adapter, "is_windows", lambda: True)
-    assert emuctl_adapter._resolve_vendor_adb("127.0.0.1:5582", None, None) == (None, None)
+def test_emuctl_controller_does_not_own_play_card_semantics() -> None:
+    assert "play_card" not in emuctl_adapter.EmuctlController.__dict__
+    assert "card_play" in emuctl_adapter.EmuctlController.__dict__
 
 
 # ── input mapping ─────────────────────────────────────────────────────────────
