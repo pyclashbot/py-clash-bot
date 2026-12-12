@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
+
 from pyclashbot.bot import fight
 from pyclashbot.bot.play_sources import (
     EmulatorProtocol,
     PlayAction,
     PlaySourceError,
+    RemotePlaySourceAuthError,
+    RemotePlaySourceUnavailableError,
 )
 from tests.play_sources.fakes import Emulator
 
 if TYPE_CHECKING:
     import numpy as np
-    import pytest
 
 type _Event = tuple[str, str | int | tuple[int, int] | None]
 
@@ -329,3 +332,43 @@ def test_fight_loop_keeps_rechecking_lost_detection_for_the_full_grace(monkeypat
     assert clock[0] - start_s >= 15.0
     assert checks > 20
     assert not [event for event in events if event[0] == "step"], "played on a non-battle screen"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RemotePlaySourceAuthError("the server rejected the remote play credentials (HTTP 401)"),
+        RemotePlaySourceUnavailableError("remote play requires the optional 'clashnet' package"),
+    ],
+)
+def test_fight_loop_propagates_permanent_remote_errors(
+    error: PlaySourceError,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[_Event] = []
+    finished: list[str | None] = []
+    logger = fight.Logger(timed=False)
+    _prepare_fight_loop(monkeypatch)
+    monkeypatch.setattr(fight, "check_if_in_battle", lambda emulator: True)
+    monkeypatch.setattr(fight, "is_recording", lambda: True)
+    monkeypatch.setattr(fight, "finish_fight_recording", finished.append)
+    monkeypatch.setattr(fight.time, "sleep", lambda seconds: None)
+
+    class FatalSource(_RecordingSource):
+        def step(self, frame_bgr: np.ndarray, seq: int, game_s: float) -> PlayAction | None:
+            raise error
+
+    with pytest.raises(type(error)) as excinfo:
+        fight._fight_loop(
+            Emulator(),
+            logger,
+            recording_flag=True,
+            play_source=FatalSource(events),
+        )
+
+    assert excinfo.value is error
+    assert finished == [None]
+    assert ("close", None) in events
+    # The loop's own status keeps the (already redacted) source message.
+    assert "stopped" in logger.current_status
+    assert "Fight loop failed" not in logger.current_status
