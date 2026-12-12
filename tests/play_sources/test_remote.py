@@ -11,6 +11,7 @@ import json
 import logging
 import sys
 import time
+import types
 from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
@@ -61,7 +62,7 @@ def test_installed_clashnet_exposes_the_typed_api() -> None:
     assert callable(clashnet.decode.decode_server_message)
     assert clashnet_typed_api_available() is True
     parameters = inspect.signature(clashnet.client.Client.__init__).parameters
-    assert {"headers", "hello_metadata", "model_version"} <= parameters.keys()
+    assert {"headers", "hello_metadata", "model_version", "reconnect"} <= parameters.keys()
     assert hasattr(clashnet.client.Client, "dropped")
     assert hasattr(clashnet.client.Client, "unknown_types")
 
@@ -489,6 +490,72 @@ def test_remote_default_pacing_delivers_actions_at_220ms_rtt() -> None:
     assert actions, "every 220 ms reply was dropped as stale"
     assert [action.seq for action in actions] == sorted(action.seq for action in actions)
     source.close()
+
+
+def test_remote_real_client_disables_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    class _CapturingClient:
+        def __init__(self, url: str, **kwargs: object) -> None:
+            captured["url"] = url
+            captured["kwargs"] = kwargs
+
+    client_module = types.ModuleType("clashnet.client")
+    setattr(client_module, "Client", _CapturingClient)  # noqa: B010
+    monkeypatch.setitem(sys.modules, "clashnet", types.ModuleType("clashnet"))
+    monkeypatch.setitem(sys.modules, "clashnet.client", client_module)
+    monkeypatch.setattr(RemotePlaySource, "_ensure_websockets_available", staticmethod(lambda: None))
+    monkeypatch.setattr(RemotePlaySource, "_ensure_typed_client_api", staticmethod(lambda client_type: None))
+    source = RemotePlaySource("wss://example.invalid/cnp", auth_token="secret-key-1234")
+
+    source._build_client()
+
+    kwargs = cast("dict[str, object]", captured["kwargs"])
+    # A battle must not sit inside the client's reconnect backoff/retry loop.
+    assert kwargs["reconnect"] is False
+
+
+def test_remote_handshake_retries_are_bounded_by_connect_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [100.0]
+    monkeypatch.setattr(remote_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    class _SlowTransientClient(FakeClient):
+        def connect(self) -> Capabilities | None:
+            clock[0] += 10.0  # each attempt consumes the whole connect timeout
+            raise ConnectionError("upstream 503")
+
+    source = RemotePlaySource(
+        "wss://example.invalid/cnp",
+        connect_timeout=10.0,
+        client_factory=lambda url, **kwargs: _SlowTransientClient(),
+    )
+    started = clock[0]
+
+    with pytest.raises(RemotePlaySourceUpstreamError):
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    # Three 10 s attempts plus backoff would hold the started match for ~30 s.
+    assert clock[0] - started < 11.0
+
+
+class _DisconnectingClient(FakeClient):
+    """Reports a dropped socket on the first drain."""
+
+    def drain(self) -> list[QueuedServerMessage]:
+        self._connected = False
+        return []
+
+
+def test_remote_surfaces_a_disconnect_without_waiting_out_the_reply_wait() -> None:
+    source = make_remote_source(_DisconnectingClient(), reply_wait_s=0.2)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    started = time.monotonic()
+    with pytest.raises(RemotePlaySourceError, match="remote play failed"):
+        source.step(frame(), 1, 1.0)
+
+    assert time.monotonic() - started < 0.1
 
 
 def test_remote_none_action() -> None:
