@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from pyclashbot.bot.play_sources.heuristic import HeuristicPlaySource
-from pyclashbot.bot.play_sources.remote import RemotePlaySource
+from pyclashbot.bot.play_sources.remote import RemotePlaySource, clashnet_typed_api_available
 from pyclashbot.interface.enums import UIField
 from pyclashbot.utils.redaction import MIN_REDACTABLE_SECRET_LENGTH
 
@@ -126,6 +126,14 @@ def validate_play_source_config(config: PlaySourceConfig) -> None:
         raise PlaySourceConfigError(
             "Remote play sends the API key as a bearer token, so a non-local ws:// URL is insecure. "
             "Use wss:// or remove the API key.",
+        )
+    if not clashnet_typed_api_available():
+        # Packaged builds do not ship the optional transport. Fail before the
+        # emulator boots instead of losing battles to a restart loop.
+        raise PlaySourceConfigError(
+            "Remote play requires clash-net-lib 0.3 or newer with typed decoding. "
+            "This build does not ship that dependency: turn remote play off, or install "
+            "the 'remote' extra and run from source.",
         )
 
 

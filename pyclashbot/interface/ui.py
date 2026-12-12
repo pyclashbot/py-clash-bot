@@ -1198,10 +1198,20 @@ class PyClashBotUI(ttk.Window):
         if not hasattr(self, "remote_url_entry"):
             return
         available = self._remote_play_available()
+        if not available:
+            # A saved toggle from a build that shipped the transport must not stay
+            # on: preflight rejects it and the disabled checkbox could not clear it.
+            try:
+                if bool(self.remote_play_var.get()):
+                    self.remote_play_var.set(False)
+            except tk.TclError:
+                pass
         checkbox = getattr(self, "remote_play_checkbox", None)
         if checkbox is not None:
             try:
-                checkbox.configure(state=tk.NORMAL if available else tk.DISABLED)
+                checkbox.configure(
+                    state=tk.NORMAL if available and self._button_state != "running" else tk.DISABLED,
+                )
             except tk.TclError:
                 pass
         enabled = available and bool(self.remote_play_var.get()) and self._button_state != "running"
