@@ -3,6 +3,7 @@
 import logging
 import pprint
 import random
+import re
 import threading
 import time
 import zipfile
@@ -11,6 +12,7 @@ from os import listdir, makedirs, remove
 from os.path import abspath, basename, exists, getmtime, join, normcase
 
 from pyclashbot.utils.platform import get_log_dir
+from pyclashbot.utils.redaction import REDACTED, endpoint_id, redact_secret, redact_urls
 from pyclashbot.utils.versioning import __version__
 
 LOGS_TO_KEEP = 10
@@ -39,6 +41,79 @@ def compress_logs() -> None:
                 remove(log)
 
 
+_THIRD_PARTY_LOGGERS = (
+    "websockets",
+    "websockets.client",
+    "websockets.protocol",
+    "websockets.server",
+    "websockets.sync.client",
+    "websockets.sync.server",
+    "clashnet",
+    "clashnet.client",
+)
+
+_AUTHORIZATION_HEADER = re.compile(
+    r"(?i)\bauthorization\b['\"]?\s*:\s*(?:['\"][^\r\n]*?['\"]|[^\r\n]*)",
+)
+_HOST_HEADER = re.compile(r"(?im)^(\s*(?:[<>]\s*)?host\s*:\s*)[^\r\n]*")
+_REQUEST_LINE = re.compile(
+    r"(?im)^(\s*(?:[<>]\s*)?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)\S+",
+)
+
+
+def _redact_log_text(text: str) -> str:
+    """Strip credentials and endpoints from a record before it reaches a handler.
+
+    This is the global safety net, not the full redactor: it handles scheme-prefixed
+    URLs and bearer credentials, plus handshake headers/lines. Bare hosts, URL paths
+    and query strings survive here by design; :class:`RemotePlaySource` applies
+    :class:`~pyclashbot.utils.redaction.RedactionValues` to its own log lines first.
+    """
+    try:
+        text = _AUTHORIZATION_HEADER.sub(REDACTED, text)
+        text = _HOST_HEADER.sub(rf"\1{REDACTED}", text)
+        text = _REQUEST_LINE.sub(rf"\1{REDACTED}", text)
+        return redact_secret(redact_urls(text), None)
+    except Exception:
+        return REDACTED
+
+
+class _RedactionFilter(logging.Filter):
+    """Sanitize third-party log records, including formatted tracebacks."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = str(record.msg)
+        if record.exc_info:
+            message = f"{message}\n{logging.Formatter().formatException(record.exc_info)}"
+            record.exc_info = None
+        if record.stack_info:
+            message = f"{message}\n{record.stack_info}"
+            record.stack_info = None
+        record.msg = _redact_log_text(message)
+        record.args = ()
+        return True
+
+
+def _muzzle_third_party_loggers() -> None:
+    """Keep transport libraries from logging handshake URLs and headers.
+
+    ``websockets`` writes the raw request target and every header, including
+    ``Authorization``, at DEBUG. The bot's root logger is DEBUG, so without this
+    the session log would persist API keys and endpoint URLs.
+    """
+    for name in _THIRD_PARTY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def _install_redaction_filters(root_logger: logging.Logger) -> None:
+    for handler in root_logger.handlers:
+        if not any(isinstance(existing, _RedactionFilter) for existing in handler.filters):
+            handler.addFilter(_RedactionFilter())
+
+
 def _normalized_log_path(path: str) -> str:
     return normcase(abspath(path))
 
@@ -50,12 +125,14 @@ def _attach_log_file_handler(log_path: str) -> None:
 
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.DEBUG)
+    _muzzle_third_party_loggers()
 
     target_log = _normalized_log_path(log_path)
     for handler in root_logger.handlers:
         if isinstance(handler, logging.FileHandler):
             try:
                 if _normalized_log_path(handler.baseFilename) == target_log:
+                    _install_redaction_filters(root_logger)
                     return
             except Exception:
                 continue
@@ -64,6 +141,7 @@ def _attach_log_file_handler(log_path: str) -> None:
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter("%(levelname)s:%(asctime)s %(message)s"))
     root_logger.addHandler(file_handler)
+    _install_redaction_filters(root_logger)
 
 
 def attach_worker_file_logging(session_log_path: str) -> None:
@@ -103,6 +181,15 @@ def _get_machine_info() -> dict:
     from pyclashbot.utils.machine_info import MACHINE_INFO
 
     return MACHINE_INFO
+
+
+_SENSITIVE_JOB_KEY_MARKERS = ("api_key", "token", "secret", "password")
+_REMOTE_PLAY_URL_KEY = "remote_play_url"
+
+
+def _is_sensitive_job_key(key: str) -> bool:
+    lowered = key.lower()
+    return any(marker in lowered for marker in _SENSITIVE_JOB_KEY_MARKERS)
 
 
 class Logger:
@@ -263,7 +350,9 @@ class Logger:
         logging.info(log_message)
         if self._console_enabled:
             time_string = self.calc_time_since_start()
-            print(f"[{self.current_state}] [{time_string}] {message}")
+            # The console is a raw stdout sink outside the logging filter, so it
+            # needs the same credential redaction as the log handlers.
+            print(f"[{self.current_state}] [{time_string}] {_redact_log_text(str(message))}")
 
     def calc_time_since_start(self) -> str:
         """Calculate time since start of bot using logger's
@@ -565,10 +654,16 @@ class Logger:
         increment_user_input_keys_and_values = []
 
         for key, value in job_dictionary.items():
-            if "increment_user_input" in key:
-                increment_user_input_keys_and_values.append((key, value))
+            if _is_sensitive_job_key(key):
+                logged_value = REDACTED
+            elif key == _REMOTE_PLAY_URL_KEY and isinstance(value, str) and value:
+                logged_value = endpoint_id(value)
             else:
-                user_toggle_keys_and_values.append((key, value))
+                logged_value = value
+            if "increment_user_input" in key:
+                increment_user_input_keys_and_values.append((key, logged_value))
+            else:
+                user_toggle_keys_and_values.append((key, logged_value))
 
         self.log("-------------------------------")
         self.log("------Job Dictionary:----------")

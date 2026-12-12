@@ -1,10 +1,12 @@
 """A module to cache and load program data to and from the disk"""
 
 import json
+import os
 import pickle
 import threading
 from io import UnsupportedOperation
 from os import makedirs, remove
+from os import name as os_name
 from os.path import exists, join
 from typing import Any
 
@@ -28,14 +30,32 @@ class FileCache:
         if not exists(top_level):
             makedirs(top_level)
         with self.mutex:
-            with open(file_path, "w", encoding="utf-8") as this_file:
+            file_data: dict[str, Any] = {}
+            if exists(file_path):
                 try:
-                    file_data = json.load(this_file)
-                except (json.JSONDecodeError, UnsupportedOperation):
-                    file_data = {}
-                file_data |= data
-                json.dump(file_data, this_file, indent=4)
-                return file_data
+                    with open(file_path, encoding="utf-8") as existing_file:
+                        loaded = json.load(existing_file)
+                except (json.JSONDecodeError, OSError, UnsupportedOperation):
+                    loaded = {}
+                if isinstance(loaded, dict):
+                    file_data = loaded
+            file_data |= data
+            # Create the file private from the first byte. The os.open mode only
+            # applies on creation, so fchmod tightens an existing looser file
+            # before any API key is written. Windows has no POSIX modes; there the
+            # chmod is best-effort (read-only flag only).
+            fd = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                if os_name == "posix":
+                    os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as this_file:
+                    fd = -1
+                    json.dump(file_data, this_file, indent=4)
+                    this_file.flush()
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            return file_data
 
     def load_data(self):
         """A method to load data from the disk using json"""
