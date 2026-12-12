@@ -38,10 +38,23 @@ from pyclashbot.utils.logger import (
     Logger,
     ProcessLogger,
     _attach_log_file_handler,
+    _redact_log_text,
     _RedactionFilter,
 )
-from pyclashbot.utils.redaction import REDACTED, endpoint_id, redact_urls, redaction_values_for_url
-from tests.play_sources.fakes import Emulator, FakeClient, block_clashnet_import, frame
+from pyclashbot.utils.redaction import (
+    REDACTED,
+    endpoint_id,
+    redact_secret,
+    redact_urls,
+    redaction_values_for_url,
+)
+from tests.play_sources.fakes import (
+    Emulator,
+    FakeClient,
+    block_clashnet_import,
+    decoded_error,
+    frame,
+)
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -1475,3 +1488,76 @@ def test_session_log_redacts_websockets_handshake(tmp_path: Path) -> None:
         "Authorization",
     ):
         assert marker not in text
+
+
+def test_redaction_strips_a_scheme_prefixed_api_key_token() -> None:
+    token = "sk_live_secret123"
+
+    for key in (f"Bearer {token}", f"Token {token}"):
+        redacted = redact_secret(f"server said: invalid key {token} (from {key})", key)
+        assert token not in redacted
+        assert REDACTED in redacted
+
+
+def test_remote_redacts_the_untrusted_server_error_code() -> None:
+    token = "sk_live_secret123"
+    client = FakeClient()
+    source = RemotePlaySource(
+        REMOTE_URL,
+        auth_token=f"Bearer {token}",
+        client_factory=lambda *_args, **_kwargs: client,
+    )
+    source.start()
+    client.messages = [decoded_error(1, token, f"invalid key: {token}")]
+
+    with pytest.raises(RemotePlaySourceError) as excinfo:
+        source.step(frame(), 1, 1.0)
+
+    message = str(excinfo.value)
+    assert token not in message
+    assert "remote error" in message
+    source.close()
+
+
+def test_redaction_filter_strips_quoted_dict_authorization_headers() -> None:
+    token = "sk_live_secret123"
+
+    for text in (
+        f"{{'Authorization': 'Token {token}', 'x': 1}}",
+        f'{{"Authorization": "Bearer {token}", "x": 1}}',
+    ):
+        redacted = _redact_log_text(text)
+        assert token not in redacted
+        assert "Authorization" not in redacted
+        assert REDACTED in redacted
+
+
+def test_logger_console_output_redacts_bearer_credentials(capsys: pytest.CaptureFixture[str]) -> None:
+    logger = Logger(stats=None, timed=False)
+    logger.set_current_state("test_state", console=True)
+
+    logger.log("connecting with Bearer sk_live_secret123")
+
+    out = capsys.readouterr().out
+    assert "sk_live_secret123" not in out
+    assert REDACTED in out
+
+
+def test_worker_state_loop_exception_output_is_redacted(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyclashbot.bot import worker as worker_module
+
+    def _raise(*args: object, **kwargs: object) -> str:
+        raise RuntimeError("handshake failed with Authorization: Bearer sk_live_secret123")
+
+    monkeypatch.setattr(worker_module, "state_tree", _raise)
+    worker = worker_module.WorkerProcess.__new__(worker_module.WorkerProcess)
+    worker.shutdown_event = cast("Event", _OpenShutdown())
+
+    assert worker._run_bot_loop(object(), {}, ProcessLogger(None)) is False
+
+    out = capsys.readouterr().out
+    assert "sk_live_secret123" not in out
+    assert "Authorization" not in out

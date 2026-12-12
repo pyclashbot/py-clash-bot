@@ -192,9 +192,28 @@ def redact_secret(text: str, secret: str | None) -> str:
     """Remove a configured secret and generic bearer credentials from text."""
     redacted = text
     if secret:
-        candidates = {secret, secret.strip()}
-        for candidate in sorted((value for value in candidates if value), key=len, reverse=True):
-            if len(candidate) < MIN_REDACTABLE_SECRET_LENGTH:
-                continue
-            redacted = redacted.replace(candidate, REDACTED)
+        redacted = _redact_secret_variants(redacted, secret)
     return _BEARER_PATTERN.sub(rf"\1{REDACTED}", redacted)
+
+
+def _secret_variants(secret: str) -> set[str]:
+    """Every spelling a configured key may appear as, including its token.
+
+    A user can paste a full header value (``Bearer sk_live_...`` or
+    ``Token sk_live_...``); servers and tracebacks then echo either the whole
+    value or only the bare token, so both must be redactable.
+    """
+    variants = {secret, secret.strip()}
+    parts = secret.split()
+    if len(parts) > 1:
+        variants.update(parts[1:])
+        variants.add(" ".join(parts[1:]))
+    return variants
+
+
+def _redact_secret_variants(text: str, secret: str) -> str:
+    for candidate in sorted((value for value in _secret_variants(secret) if value), key=len, reverse=True):
+        if len(candidate) < MIN_REDACTABLE_SECRET_LENGTH:
+            continue
+        text = text.replace(candidate, REDACTED)
+    return text
