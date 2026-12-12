@@ -412,6 +412,9 @@ class RemotePlaySource:
         failure_text = ""
         auth_failure = False
         upstream_failure = False
+        # The handshake as a whole may not outlast one connect timeout, even when
+        # the client itself keeps retrying: a user is waiting on a started match.
+        connect_deadline = time.monotonic() + self.connect_timeout
 
         for attempt in range(1, _MAX_CONNECT_ATTEMPTS + 1):
             attempt_client: CnPClient | None = None
@@ -437,7 +440,11 @@ class RemotePlaySource:
                 if attempt >= _MAX_CONNECT_ATTEMPTS:
                     upstream_failure = True
                     break
-                time.sleep(_CONNECT_BACKOFF_S[attempt - 1])
+                backoff_s = _CONNECT_BACKOFF_S[attempt - 1]
+                if time.monotonic() + backoff_s >= connect_deadline:
+                    upstream_failure = True
+                    break
+                time.sleep(backoff_s)
 
         # Re-raise outside the except block on purpose: Python would otherwise
         # chain the original exception, whose message may embed the URL or token.
@@ -590,6 +597,9 @@ class RemotePlaySource:
             client_version=self.client_version,
             connect_timeout=self.connect_timeout,
             request_timeout=self.request_timeout,
+            # A live battle must not sit inside a handshake retry loop: a dropped
+            # connection should surface to step() instead of reconnecting blind.
+            reconnect=False,
             headers=self._auth_headers(),
             hello_metadata=dict(self.hello_metadata),
             model_version=self.model_version,
@@ -624,7 +634,7 @@ class RemotePlaySource:
         if not _has_typed_decode_module():
             raise RemotePlaySourceUnavailableError(_TYPED_CLIENT_REQUIREMENT)
         parameters = inspect.signature(client_type.__init__).parameters
-        missing = sorted({"headers", "hello_metadata", "model_version"} - parameters.keys())
+        missing = sorted({"headers", "hello_metadata", "model_version", "reconnect"} - parameters.keys())
         missing.extend(name for name in ("dropped", "unknown_types") if not hasattr(client_type, name))
         if missing:
             raise RemotePlaySourceUnavailableError(
