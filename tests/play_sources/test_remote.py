@@ -41,7 +41,7 @@ from tests.play_sources.fakes import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from clashnet.decode import (
         DecodedErrorMessage,
@@ -412,6 +412,85 @@ def test_remote_null_play_reply_stops_waiting_without_action() -> None:
     source.close()
 
 
+class _RttClient(FakeClient):
+    """Queues every reply ``rtt_s`` after the frame that produced it was sent."""
+
+    def __init__(self, *, rtt_s: float) -> None:
+        super().__init__()
+        self.rtt_s = rtt_s
+        self._due: list[tuple[float, QueuedServerMessage]] = []
+
+    def send_frame(
+        self,
+        image: bytes,
+        *,
+        w: int,
+        h: int,
+        seq: int,
+        image_format: str,
+        frame_ts: int,
+        want: Sequence[Literal["state", "play"]],
+        consent_training: bool | None,
+    ) -> None:
+        super().send_frame(
+            image,
+            w=w,
+            h=h,
+            seq=seq,
+            image_format=image_format,
+            frame_ts=frame_ts,
+            want=want,
+            consent_training=consent_training,
+        )
+        play: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": float(seq)}
+        self._due.append((time.monotonic() + self.rtt_s, decoded_play(seq, play)))
+
+    def drain(self) -> list[QueuedServerMessage]:
+        now = time.monotonic()
+        ready = [message for due, message in self._due if due <= now]
+        self._due = [(due, message) for due, message in self._due if due > now]
+        return ready
+
+
+def test_remote_queued_fresh_reply_skips_the_rest_of_the_wait() -> None:
+    client = FakeClient()
+    source = make_remote_source(client, reply_wait_s=0.2)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    play: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0}
+    assert source.step(frame(), 1, 1.0) is None
+    client.messages = [decoded_play(1, play)]
+
+    started = time.monotonic()
+    action = source.step(frame(), 2, 1.3)
+    elapsed = time.monotonic() - started
+
+    assert action is not None
+    assert action.seq == 1
+    # The reply was already queued, so there is nothing to wait for.
+    assert elapsed < 0.1
+    source.close()
+
+
+def test_remote_default_pacing_delivers_actions_at_220ms_rtt() -> None:
+    client = _RttClient(rtt_s=0.22)
+    source = make_remote_source(client, reply_wait_s=remote_module.DEFAULT_REPLY_WAIT_S)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    interval = 1.0 / source.hz
+
+    actions: list[PlayAction] = []
+    started = time.monotonic()
+    for seq in range(1, 10):
+        action = source.step(frame(), seq, seq * interval)
+        if action is not None:
+            actions.append(action)
+        # Pace the ticks like the fight loop at the source's default rate.
+        time.sleep(max(0.0, started + seq * interval - time.monotonic()))
+
+    assert actions, "every 220 ms reply was dropped as stale"
+    assert [action.seq for action in actions] == sorted(action.seq for action in actions)
+    source.close()
+
+
 def test_remote_none_action() -> None:
     client = FakeClient()
     source = make_remote_source(client)
@@ -513,12 +592,14 @@ def test_remote_clamps_deploy_coords_to_play_region() -> None:
     assert high is not None and (high.x, high.y) == (x1, y1)
 
 
-def test_remote_clamps_stale_after_to_one_frame() -> None:
+def test_remote_clamps_stale_after_to_cover_interval_and_reply_wait() -> None:
     clamped = RemotePlaySource("wss://example.invalid/cnp", hz=3.0, stale_after_s=0.01)
-    kept = RemotePlaySource("wss://example.invalid/cnp", hz=3.0, stale_after_s=0.5)
+    kept = RemotePlaySource("wss://example.invalid/cnp", hz=3.0, stale_after_s=0.8)
+    minimum = 1.0 / 3.0 + remote_module.DEFAULT_REPLY_WAIT_S + remote_module._STALE_AFTER_MARGIN_S
 
-    assert clamped.stale_after_s == pytest.approx(1.0 / 3.0)
-    assert kept.stale_after_s == pytest.approx(0.5)
+    # A reply seen one tick after it was requested must still be inside the window.
+    assert clamped.stale_after_s == pytest.approx(minimum)
+    assert kept.stale_after_s == pytest.approx(0.8)
 
 
 def test_remote_clamps_reply_wait_to_one_frame() -> None:
