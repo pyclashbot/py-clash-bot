@@ -558,6 +558,22 @@ def test_remote_surfaces_a_disconnect_without_waiting_out_the_reply_wait() -> No
     assert time.monotonic() - started < 0.1
 
 
+def test_remote_times_out_when_every_reply_is_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(remote_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    source = make_remote_source(_RttClient(rtt_s=1.0), reply_wait_s=0.2)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    # A server that stays more than one acceptance window behind must trip the
+    # response timeout (and therefore the fallback/error path), not keep the
+    # source silently dropping every action forever.
+    with pytest.raises(RemotePlaySourceError, match="no usable remote message"):
+        for seq in range(1, 400):
+            source.step(frame(), seq, seq / 3.0)
+            clock[0] += 1.0 / 3.0
+
+
 def test_remote_none_action() -> None:
     client = FakeClient()
     source = make_remote_source(client)
