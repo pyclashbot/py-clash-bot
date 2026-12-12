@@ -468,6 +468,12 @@ def check_if_previous_game_was_win(
 # main fight loop
 
 PLAY_SOURCE_BATTLE_CHECK_INTERVAL_S = 1.0
+# While battle detection is lost, re-check on every iteration (never fall through
+# to a play) and only declare the battle over after this long. This mirrors the
+# 3 s x 4 grace of check_for_in_battle_with_delay so a single missed frame
+# (crown animation, emote overlay, lag) does not abort a live fight.
+PLAY_SOURCE_BATTLE_DETECTION_GRACE_S = 16.0
+PLAY_SOURCE_BATTLE_DETECTION_RETRY_S = 0.5
 
 
 def _execute_play_action(
@@ -530,6 +536,7 @@ def _fight_loop(
     hz = source.hz if source.hz > 0 else 1.0
     interval = 1.0 / hz
     last_battle_check = time.monotonic() - PLAY_SOURCE_BATTLE_CHECK_INTERVAL_S
+    battle_detection_lost_at: float | None = None
     battle_detection_lost_count = 0
     seq = 0
     source_started = False
@@ -549,25 +556,34 @@ def _fight_loop(
 
         while True:
             now = time.monotonic()
-            if now - last_battle_check >= PLAY_SOURCE_BATTLE_CHECK_INTERVAL_S:
+            # While detection is lost, check again on every iteration: a screen
+            # that no longer looks like a battle must never reach step()/click().
+            if battle_detection_lost_at is not None or now - last_battle_check >= PLAY_SOURCE_BATTLE_CHECK_INTERVAL_S:
                 last_battle_check = now
-                if not check_if_in_battle(emulator):
+                if check_if_in_battle(emulator):
+                    if battle_detection_lost_at is not None:
+                        logger.change_status("Battle detection recovered")
+                    battle_detection_lost_at = None
+                    battle_detection_lost_count = 0
+                else:
+                    if battle_detection_lost_at is None:
+                        battle_detection_lost_at = now
                     if check_if_battle_has_ended(emulator):
                         logger.change_status("Battle ended (confirmed)")
                         break
 
                     battle_detection_lost_count += 1
+                    lost_for_s = now - battle_detection_lost_at
+                    if lost_for_s >= PLAY_SOURCE_BATTLE_DETECTION_GRACE_S:
+                        logger.change_status(
+                            f"Lost battle detection for {lost_for_s:.0f}s — assuming battle ended",
+                        )
+                        break
                     logger.change_status(
                         f"Lost battle detection mid-fight ({battle_detection_lost_count}) — waiting it out",
                     )
-                    if battle_detection_lost_count >= 4:
-                        logger.change_status(
-                            "Lost battle detection repeatedly — assuming battle ended",
-                        )
-                        break
-                    time.sleep(0.5)
+                    time.sleep(PLAY_SOURCE_BATTLE_DETECTION_RETRY_S)
                     continue
-                battle_detection_lost_count = 0
 
             frame = emulator.screenshot()
             if frame is None:
