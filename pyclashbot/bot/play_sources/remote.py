@@ -83,6 +83,9 @@ _log = logging.getLogger(__name__)
 # leaving the action queued until the next one.
 DEFAULT_REPLY_WAIT_S = 0.2
 _REPLY_POLL_INTERVAL_S = 0.01
+# Slack on top of one frame plus the reply wait, so a reply that arrives just as
+# the next tick starts is still accepted instead of racing the acceptance window.
+_STALE_AFTER_MARGIN_S = 0.1
 
 _MAX_CONNECT_ATTEMPTS = 3
 _CONNECT_BACKOFF_S = (0.25, 0.5)
@@ -286,23 +289,24 @@ class RemotePlaySource:
         if "play" not in want:
             raise ValueError("want must include 'play'; this source has no decision to execute otherwise")
 
-        min_stale_after_s = 1.0 / hz
+        min_stale_after_s = 1.0 / hz + reply_wait_s + _STALE_AFTER_MARGIN_S
         if stale_after_s < min_stale_after_s:
             _log.warning(
-                "stale_after_s=%.3fs is shorter than one frame at %.1f Hz; clamping to %.3fs",
+                "stale_after_s=%.3fs cannot cover a %.1f Hz frame plus a %.3fs reply wait; clamping to %.3fs",
                 stale_after_s,
                 hz,
+                reply_wait_s,
                 min_stale_after_s,
             )
             stale_after_s = min_stale_after_s
-        if reply_wait_s > min_stale_after_s:
+        if reply_wait_s > 1.0 / hz:
             _log.warning(
                 "reply_wait_s=%.3fs is longer than one frame at %.1f Hz; clamping to %.3fs",
                 reply_wait_s,
                 hz,
-                min_stale_after_s,
+                1.0 / hz,
             )
-            reply_wait_s = min_stale_after_s
+            reply_wait_s = 1.0 / hz
 
         self.url = url
         self._redaction_values = redaction_values_for_url(url)
@@ -337,6 +341,7 @@ class RemotePlaySource:
         self._latest_seq = -1
         self._last_action_seq = -1
         self._sent_at: dict[int, float] = {}
+        self._observed_at: dict[int, float] = {}
         self._last_message_at = 0.0
         self._last_dropped = 0
         self._last_unknown_types = 0
@@ -394,6 +399,7 @@ class RemotePlaySource:
         self._latest_seq = -1
         self._last_action_seq = -1
         self._sent_at.clear()
+        self._observed_at.clear()
         self._using_fallback = False
         self._capabilities = None
         self._last_dropped = 0
@@ -493,6 +499,7 @@ class RemotePlaySource:
                 latest_seq=self._latest_seq,
                 latest_sent_seq=max(self._latest_seq, int(seq)),
                 now=now,
+                observed_at=self._observed_at,
             )
             self._latest_seq = max(self._latest_seq, int(seq))
             if action is not None:
@@ -524,6 +531,7 @@ class RemotePlaySource:
         self._latest_seq = -1
         self._last_action_seq = -1
         self._sent_at.clear()
+        self._observed_at.clear()
         self._transient_error_count = 0
 
     # ---- internals -----------------------------------------------------
@@ -643,25 +651,71 @@ class RemotePlaySource:
     def _drain_until_reply(self, seq: int) -> list[DecodedPlayMessage | DecodedErrorMessage]:
         """Collect decoded messages, waiting briefly for the reply to ``seq``.
 
-        Returns as soon as a play (or fatal error) for ``seq`` arrives, so a
-        ~100 ms cloud round trip no longer costs a full fight-loop tick.
-        ``reply_wait_s=0`` keeps the old non-blocking drain behaviour.
+        Returns as soon as a play (or fatal error) for ``seq`` arrives, or as soon
+        as an unactioned play/error for the newest frame already sent is queued:
+        waiting for a reply that arrives after one frame only costs the acceptance
+        window without making the action fresher.
+
+        Returns ``reply_wait_s=0`` non-blocking drain behaviour, and stops waiting
+        as soon as the client reports a disconnect (``step`` then raises).
         """
         client = self._client
         if client is None:
             return []
 
         wait_s = self.reply_wait_s
+        latest_sent_seq = max(self._latest_seq, seq)
         deadline = time.monotonic() + wait_s
         messages: list[DecodedPlayMessage | DecodedErrorMessage] = []
         while True:
-            messages.extend(_action_messages(client.drain()))
-            if wait_s <= 0 or any(self._is_reply_for(message, seq) for message in messages):
+            observed_at = time.monotonic()
+            batch = _action_messages(client.drain())
+            for message in batch:
+                self._remember_observed_at(message, observed_at)
+            messages.extend(batch)
+            if wait_s <= 0:
                 return messages
-            remaining = deadline - time.monotonic()
+            if self._has_actionable_reply(messages, latest_sent_seq, observed_at):
+                return messages
+            if not client.connected:
+                return messages
+            remaining = deadline - observed_at
             if remaining <= 0:
                 return messages
             time.sleep(min(_REPLY_POLL_INTERVAL_S, remaining))
+
+    def _has_actionable_reply(
+        self,
+        messages: list[DecodedPlayMessage | DecodedErrorMessage],
+        latest_sent_seq: int,
+        now: float,
+    ) -> bool:
+        """True when the queued messages already answer the current frame."""
+        for message in messages:
+            if self._is_reply_for(message, latest_sent_seq):
+                return True
+            if self._is_fresh_reply(message, latest_sent_seq=latest_sent_seq, now=now):
+                return True
+        return False
+
+    def _is_fresh_reply(
+        self,
+        message: DecodedPlayMessage | DecodedErrorMessage,
+        *,
+        latest_sent_seq: int,
+        now: float,
+    ) -> bool:
+        """True for a play/error that is still usable by ``_select_action``."""
+        if _is_error_message(message):
+            error_seq = message.get("seq")
+            return error_seq is None or error_seq >= latest_sent_seq
+        if not _is_play_message(message):
+            return False
+        message_seq = message.get("seq")
+        if message_seq is None or message_seq <= self._last_action_seq or message_seq > latest_sent_seq:
+            return False
+        sent = self._sent_at.get(message_seq)
+        return sent is None or now - sent <= self.stale_after_s
 
     @staticmethod
     def _is_reply_for(message: DecodedPlayMessage | DecodedErrorMessage, seq: int) -> bool:
@@ -670,6 +724,18 @@ class RemotePlaySource:
             return error_seq is None or error_seq == seq
         return message.get("type") == "play" and message.get("seq") == seq
 
+    def _remember_observed_at(
+        self,
+        message: DecodedPlayMessage | DecodedErrorMessage,
+        observed_at: float,
+    ) -> None:
+        """Record when each play frame was first drained, for freshness checks."""
+        if not _is_play_message(message):
+            return
+        message_seq = message.get("seq")
+        if isinstance(message_seq, int):
+            self._observed_at.setdefault(message_seq, observed_at)
+
     def _select_action(
         self,
         messages: list[DecodedPlayMessage | DecodedErrorMessage],
@@ -677,6 +743,7 @@ class RemotePlaySource:
         latest_seq: int,
         now: float,
         latest_sent_seq: int | None = None,
+        observed_at: Mapping[int, float] | None = None,
     ) -> PlayAction | None:
         selected: PlayAction | None = None
         newest_sent = latest_seq if latest_sent_seq is None else max(latest_seq, latest_sent_seq)
@@ -696,7 +763,7 @@ class RemotePlaySource:
                     # step() decide when the consecutive count trips.
                     self._transient_error_count += 1
                     continue
-                raise RemotePlaySourceError(f"remote error {code}: {self._redact(detail)}")
+                raise RemotePlaySourceError(self._redact(f"remote error {code}: {detail}"))
 
             if _is_play_message(message):
                 seq = message.get("seq")
@@ -711,7 +778,10 @@ class RemotePlaySource:
                 if seq < latest_seq or seq <= self._last_action_seq:
                     continue
                 sent = self._sent_at.get(seq)
-                if sent is not None and now - sent > self.stale_after_s:
+                # Judge freshness at the moment the reply was drained, not after the
+                # rest of the wait: a reply is no older than when we first saw it.
+                reference = now if observed_at is None else observed_at.get(seq, now)
+                if sent is not None and reference - sent > self.stale_after_s:
                     continue
                 play = message.get("play")
                 if play is None:
@@ -817,6 +887,7 @@ class RemotePlaySource:
             return
         cutoff = self._latest_seq - 16
         self._sent_at = {seq: sent for seq, sent in self._sent_at.items() if seq >= cutoff}
+        self._observed_at = {seq: seen for seq, seen in self._observed_at.items() if seq >= cutoff}
 
     def _handle_failure(
         self,

@@ -35,7 +35,10 @@ JPEG_QUALITY = 75
 # the normalization bounds. Clicks are clamped to PLAYABLE_PLAY_REGION_LTRB.
 DEFAULT_PLAY_REGION = ARENA_PLAY_REGION_LTRB
 DEFAULT_HZ = 3.0
-DEFAULT_STALE_AFTER_S = 0.5
+# A reply requested on tick k can only be observed on tick k+1, so the acceptance
+# window must cover one frame plus the wait inside step() (see remote.py). 0.75 s
+# is comfortably above the 0.63 s minimum at the 3 Hz / 200 ms defaults.
+DEFAULT_STALE_AFTER_S = 0.75
 DEFAULT_RESPONSE_TIMEOUT_S = 30.0
 
 
