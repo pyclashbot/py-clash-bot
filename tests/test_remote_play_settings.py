@@ -105,6 +105,17 @@ class _FailingLogger:
         raise RuntimeError(f"logger failed for {SECRET_URL} using {API_KEY}")
 
 
+@pytest.fixture(autouse=True)
+def _typed_clashnet_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most settings tests assume the optional remote extra is installed.
+
+    A plain ``uv sync`` environment does not ship it, so the availability check
+    would reject every remote-enabled config before the assertion under test.
+    Availability itself is covered by the dedicated tests in this module.
+    """
+    monkeypatch.setattr(play_source_config, "clashnet_typed_api_available", lambda: True, raising=False)
+
+
 def _assert_no_sensitive_url_parts(text: str) -> None:
     assert "\x00" not in text
     for secret in (*SENSITIVE_URL_PARTS, API_KEY):
@@ -213,8 +224,11 @@ def test_remote_feedback_reports_missing_typed_clashnet(
     text = str(feedback.kwargs["text"])
     assert "unavailable" in text
     assert "does not ship" in text
+    # The saved toggle cannot stay on when the transport is missing.
+    assert ui.remote_play_var.get() is False
 
     monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: True)
+    ui.remote_play_var.set(True)
 
     ui._sync_remote_controls()
 
@@ -223,6 +237,52 @@ def test_remote_feedback_reports_missing_typed_clashnet(
     configured = str(feedback.kwargs["text"])
     assert "unavailable" not in configured
     assert "configured" in configured
+
+
+def test_ui_clears_and_disables_remote_toggle_when_typed_api_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ui = PyClashBotUI.__new__(PyClashBotUI)
+    play_var = _FakeVar(True)
+    ui.remote_play_var = cast("tk.BooleanVar", play_var)
+    ui.remote_url_var = cast("tk.StringVar", _FakeVar(REMOTE_URL))
+    ui.remote_api_key_var = cast("tk.StringVar", _FakeVar(""))
+    ui.remote_endpoint_id_var = cast("tk.StringVar", _FakeVar(""))
+    ui.remote_fallback_var = cast("tk.BooleanVar", _FakeVar(False))
+    ui.jobs_vars = cast("dict[UIField, ttk.BooleanVar]", {})
+    ui._button_state = "idle"
+    ui.remote_url_entry = cast("ttk.Entry", _FakeLabel())
+    ui.remote_api_key_entry = cast("ttk.Entry", _FakeLabel())
+    checkbox = _FakeLabel()
+    ui.remote_play_checkbox = cast("ttk.Checkbutton", checkbox)
+    ui.remote_feedback = cast("ttk.Label", _FakeLabel())
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: False)
+
+    ui._sync_remote_controls()
+
+    assert play_var.get() is False
+    assert checkbox.kwargs["state"] == "disabled"
+
+
+def test_ui_remote_checkbox_stays_disabled_while_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    ui = PyClashBotUI.__new__(PyClashBotUI)
+    ui.remote_play_var = cast("tk.BooleanVar", _FakeVar(True))
+    ui.remote_url_var = cast("tk.StringVar", _FakeVar(REMOTE_URL))
+    ui.remote_api_key_var = cast("tk.StringVar", _FakeVar(""))
+    ui.remote_endpoint_id_var = cast("tk.StringVar", _FakeVar(""))
+    ui.remote_fallback_var = cast("tk.BooleanVar", _FakeVar(False))
+    ui.jobs_vars = cast("dict[UIField, ttk.BooleanVar]", {})
+    ui._button_state = "running"
+    ui.remote_url_entry = cast("ttk.Entry", _FakeLabel())
+    ui.remote_api_key_entry = cast("ttk.Entry", _FakeLabel())
+    checkbox = _FakeLabel()
+    ui.remote_play_checkbox = cast("ttk.Checkbutton", checkbox)
+    ui.remote_feedback = cast("ttk.Label", _FakeLabel())
+    monkeypatch.setattr(ui_module, "clashnet_typed_api_available", lambda: True)
+
+    ui._sync_remote_controls()
+
+    assert checkbox.kwargs["state"] == "disabled"
 
 
 def test_remote_fallback_checkbox_follows_remote_toggle_and_availability(
@@ -360,6 +420,46 @@ def test_four_char_remote_api_key_is_accepted() -> None:
 
 def test_empty_remote_api_key_is_allowed() -> None:
     validate_play_source_config(PlaySourceConfig(remote_enabled=True, remote_url=REMOTE_URL))
+
+
+def test_validate_play_source_config_rejects_missing_typed_clashnet(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(play_source_config, "clashnet_typed_api_available", lambda: False)
+    config = PlaySourceConfig(remote_enabled=True, remote_url=REMOTE_URL)
+
+    with pytest.raises(PlaySourceConfigError, match=r"clash-net-lib 0\.3"):
+        validate_play_source_config(config)
+    with pytest.raises(PlaySourceConfigError, match=r"clash-net-lib 0\.3"):
+        create_play_source(config)
+
+
+def test_gui_preflight_rejects_saved_remote_toggle_without_typed_clashnet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyclashbot.__main__ import start_button_event
+
+    monkeypatch.setattr(play_source_config, "clashnet_typed_api_available", lambda: False)
+    logger = Logger(stats=None, timed=False)
+    values = {
+        UIField.CLASSIC_1V1_USER_TOGGLE.value: True,
+        UIField.REMOTE_PLAY_USER_TOGGLE.value: True,
+        UIField.REMOTE_PLAY_URL.value: REMOTE_URL,
+        UIField.REMOTE_PLAY_API_KEY.value: API_KEY,
+    }
+
+    result = start_button_event(
+        logger,
+        cast("PyClashBotUI", object()),
+        values,
+        cast("Queue[object]", None),
+        cast("Event", None),
+    )
+
+    # Rejected before the emulator boots, with a redacted, actionable status.
+    assert result is None
+    assert "Start cancelled" in logger.current_status
+    assert "clash-net-lib 0.3" in logger.current_status
+    assert API_KEY not in logger.current_status
+    assert REMOTE_URL not in logger.current_status
 
 
 def test_enabled_remote_builds_source_with_exact_url_and_token() -> None:
