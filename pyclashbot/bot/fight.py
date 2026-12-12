@@ -33,6 +33,8 @@ from pyclashbot.bot.play_sources import (
     PlayAction,
     PlaySource,
     PlaySourceError,
+    RemotePlaySourceAuthError,
+    RemotePlaySourceUnavailableError,
     default_play_source,
 )
 from pyclashbot.bot.recorder import (
@@ -600,6 +602,16 @@ def _fight_loop(
 
             elapsed = time.monotonic() - now
             time.sleep(max(0.0, interval - elapsed))
+    except (RemotePlaySourceAuthError, RemotePlaySourceUnavailableError) as exc:
+        # Bad credentials or a missing optional client cannot be fixed by
+        # restarting the emulator: finalize the recording, close the source in
+        # ``finally``, and let the state machine stop the bot with this status.
+        if recording_started:
+            finish_fight_recording(None)
+            recording_started = False
+        logger.change_status(f"Remote play ({source.id}) stopped: {exc}")
+        logger.log(f"Remote play ({source.id}) stopped: {exc}")
+        raise
     except PlaySourceError as exc:
         if recording_started:
             # Finalize the failed fight so no live recorder / stub pack survives.

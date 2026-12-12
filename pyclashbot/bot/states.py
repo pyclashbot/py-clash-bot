@@ -17,6 +17,7 @@ from pyclashbot.bot.fight import (
     start_fight,
 )
 from pyclashbot.bot.nav import select_mode
+from pyclashbot.bot.play_sources import RemotePlaySourceAuthError, RemotePlaySourceUnavailableError
 from pyclashbot.bot.recording_archiver import maybe_archive_recordings
 from pyclashbot.bot.shop_daily_state import shop_daily_state
 from pyclashbot.bot.state_detect import check_if_battle_mode_is_selected, check_if_on_clash_main_menu
@@ -553,6 +554,12 @@ def state_tree(
         except BattleDeckIncompleteError as exc:
             logger.log(f"Stopping the fight chain: {exc}")
             return "stop"
+        except (RemotePlaySourceAuthError, RemotePlaySourceUnavailableError) as exc:
+            # Per-session config/credential problems: restarting the emulator
+            # cannot fix them and would burn a match each time.
+            logger.change_status(f"Remote play cannot continue: {exc}")
+            logger.error(f"Remote play cannot continue: {exc}")
+            return "stop"
 
         if fight_started is False:
             return handle_state_failure(
@@ -584,6 +591,10 @@ def state_tree(
             )
         except BattleDeckIncompleteError as exc:
             logger.log(f"Stopping the fight chain: {exc}")
+            return "stop"
+        except (RemotePlaySourceAuthError, RemotePlaySourceUnavailableError) as exc:
+            logger.change_status(f"Remote play cannot continue: {exc}")
+            logger.error(f"Remote play cannot continue: {exc}")
             return "stop"
 
         if fight_started is False:

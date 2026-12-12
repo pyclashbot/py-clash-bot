@@ -22,7 +22,9 @@ from pyclashbot.bot.play_sources import (
     PlaySourceConfig,
     PlaySourceConfigError,
     RemotePlaySource,
+    RemotePlaySourceAuthError,
     RemotePlaySourceError,
+    RemotePlaySourceUnavailableError,
     create_play_source,
     validate_play_source_config,
     validate_remote_url,
@@ -1123,6 +1125,43 @@ def test_state_tree_injects_play_source_into_fight(
     )
 
     assert captured == [source]
+
+
+@pytest.mark.parametrize("state", ["1v1_fight", "2v2_fight"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        RemotePlaySourceAuthError("the server rejected the remote play credentials (HTTP 401)"),
+        RemotePlaySourceUnavailableError("remote play requires the optional 'clashnet' package"),
+    ],
+)
+def test_state_tree_stops_on_remote_auth_and_unavailable_errors(
+    state: str,
+    error: RemotePlaySourceError,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fight_mode = "Classic 1v1" if state == "1v1_fight" else "Classic 2v2"
+
+    def _raise(*args: object, **kwargs: object) -> bool:
+        raise error
+
+    logger = Logger(stats=None, timed=False)
+    monkeypatch.setattr(states, "do_fight_state", _raise)
+    monkeypatch.setattr(states, "mode_used_in_1v1", fight_mode)
+    monkeypatch.setattr(states.time, "sleep", lambda _seconds: None)
+
+    result = states.state_tree(
+        object(),
+        logger,
+        state,
+        {},
+        states.StateHistory(logger),
+        states.StateOrder(),
+    )
+
+    assert result == "stop"
+    assert str(error) in logger.current_status
+    assert "restart" not in logger.current_status.lower()
 
 
 def test_do_fight_state_forwards_play_source_to_fight_loop(monkeypatch: pytest.MonkeyPatch) -> None:
