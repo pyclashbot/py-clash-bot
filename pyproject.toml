@@ -35,13 +35,13 @@ headless = [
 # Optional CNP transport for RemotePlaySource. The bot runs without it; remote
 # play raises a clear error until this extra is installed.
 #
-# Pinned to the tip of clash-net-lib's `feat/typed-message-parsing` branch
-# (0.3.0, commit d36b38e), which is the first revision that provides
-# `clashnet.decode`. Re-point this pin (and uv.lock) at a released version or tag
-# once clash-net-lib publishes 0.3.0; until then this git pin is the only source
-# of typed decoding.
+# Pinned to the tip of clash-net-lib's `fix/client-lifecycle` branch
+# (0.3.0, commit 3df1c14), which provides `clashnet.decode` and reports a
+# truthful `connected`/`fatal` lifecycle so a mid-battle disconnect surfaces
+# immediately. Re-point this pin (and uv.lock) at a release/tag once
+# clash-net-lib publishes 0.3.0.
 remote = [
-    "clash-net-lib[client] @ git+https://github.com/pyclashbot/clash-net-lib@d36b38ef9e632f88750d3644b34e85f0ff821eff",
+    "clash-net-lib[client] @ git+https://github.com/pyclashbot/clash-net-lib@3df1c144a5e39d877f5ad4587e87b3c32bf8cb5c",
 ]
 
 [tool.setuptools.packages.find]
@@ -188,12 +188,10 @@ python-version = "3.12"
 # Build-time deps used by scripts/ live in the `build` dependency group
 # (platform-gated), which isn't installed in the default dev venv.
 # `clashnet.**` is required today because the default dev/type-check environment
-# does not install the optional `remote` extra, and the pinned extra is still
-# clash-net-lib 0.2.0 (no `clashnet.decode`). Delete this entry once the `remote`
-# extra pins clash-net-lib >= 0.3 AND the type-check environment installs
-# `--extra remote`. While it is present, ty passes identically whether or not
-# clashnet is installed, so a CI type-check without the extra gives no assurance
-# about the seam.
+# does not install the optional `remote` extra. Delete this entry once the
+# type-check environment installs `--extra remote`. While it is present, ty
+# passes identically whether or not clashnet is installed, so a CI type-check
+# without the extra gives no assurance about the seam.
 allowed-unresolved-imports = ["cx_Freeze", "PyInstaller.**", "requests", "emuctl", "clashnet.**", "websockets.**"]
 
 [tool.ty.rules]
