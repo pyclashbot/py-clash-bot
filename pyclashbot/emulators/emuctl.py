@@ -27,6 +27,7 @@ stay on ``click()``.
 from __future__ import annotations
 
 import contextlib
+import os
 import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol
@@ -50,10 +51,37 @@ if TYPE_CHECKING:
     from pyclashbot.utils.logger import Logger
 
 DEFAULT_ADB_SERIAL = "127.0.0.1:5555"
+DEFAULT_ADB_SERVER_PORT = 5037
 DEFAULT_READY_TIMEOUT_SECONDS = 240.0
 REQUIRED_WIDTH = 419
 REQUIRED_HEIGHT = 633
 REQUIRED_DENSITY = 160
+
+
+def _env_adb_server_port() -> int | None:
+    """``ADB_SERVER_PORT`` as the adb client reads it, or ``None`` when unset/invalid."""
+    raw = os.environ.get("ADB_SERVER_PORT")
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError:
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
+def _default_adb_server_port() -> int:
+    """The server port both halves use when the caller did not pass one."""
+    return _env_adb_server_port() or DEFAULT_ADB_SERVER_PORT
+
+
+def _is_device_state_error(exc: BaseException) -> bool:
+    """True for emuctl's ``DeviceStateError`` (lazy import; fakes may omit it)."""
+    try:
+        from emuctl.errors import DeviceStateError
+    except ImportError:
+        return False
+    return isinstance(exc, DeviceStateError)
 
 
 def _resolve_transport(
@@ -144,7 +172,10 @@ def _connect_default(
     from emuctl import AdbConfig, DisplayConfig, EmuctlConfig, connect_sync
 
     config = EmuctlConfig(
-        adb=AdbConfig(path=adb_path, port=adb_server_port if adb_server_port is not None else 5037),
+        adb=AdbConfig(
+            path=adb_path,
+            port=adb_server_port if adb_server_port is not None else _default_adb_server_port(),
+        ),
         display=DisplayConfig(width=REQUIRED_WIDTH, height=REQUIRED_HEIGHT, dpi=REQUIRED_DENSITY),
     )
     facade = connect_sync(target, config=config)
@@ -195,11 +226,15 @@ class EmuctlController(BaseEmulatorController):
         self._serial = self.target.removeprefix("adb:")
         self._connected_via_emuctl = facade is None
 
-        # Reuse the vendor's adb server on Windows when the caller passed no
-        # explicit transport. Applies to both the facade and the fast session.
-        # An injected facade (tests) is already connected, so skip the import.
+        # Resolve the transport once and share it with the facade and the fast
+        # session. A vendor binary is only resolved from the serial when the
+        # caller (or ADB_SERVER_PORT) did not pin a server port; an explicit port
+        # keeps the caller's binary choice and never pulls an older vendor client.
         if facade is None:
-            adb_path, adb_server_port = _resolve_transport(self._serial, adb_path, adb_server_port)
+            configured_port = adb_server_port if adb_server_port is not None else _env_adb_server_port()
+            adb_path, adb_server_port = _resolve_transport(self._serial, adb_path, configured_port)
+            if adb_server_port is None:
+                adb_server_port = DEFAULT_ADB_SERVER_PORT
 
         self.logger.change_status(f"Connecting to emuctl target {self.target}...")
         self._facade = (
@@ -423,6 +458,10 @@ class EmuctlController(BaseEmulatorController):
                 session.tap(x_coord, y_coord)
             except Exception as exc:
                 self._disable_fast(f"card play raised {type(exc).__name__}: {exc}")
+                if _is_device_state_error(exc):
+                    # The tap may have left the finger down; retrying on the
+                    # facade could double-tap the arena. Surface the failure.
+                    raise
                 self._facade_tap(x_coord, y_coord)
 
         yield tap

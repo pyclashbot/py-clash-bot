@@ -511,6 +511,124 @@ def test_transport_resolution_without_the_emuctl_helper_keeps_caller_values(
     )
 
 
+def _install_fake_emuctl(
+    monkeypatch: pytest.MonkeyPatch,
+    facade: _FakeFacade,
+    *,
+    resolved_path: str | None = None,
+    resolved_port: int | None = None,
+) -> dict[str, Any]:
+    """Install a fake emuctl package that records facade/fast transport values."""
+    captured: dict[str, Any] = {"resolve": [], "facade": None, "fast": None}
+
+    def fake_resolve(
+        serial: str,
+        *,
+        path: str | None = None,
+        server_port: int | None = None,
+    ) -> types.SimpleNamespace:
+        captured["resolve"].append((serial, path, server_port))
+        # Mirror emuctl: explicit values pass through; the resolved binary is
+        # only substituted when the caller did not pass a path.
+        return types.SimpleNamespace(
+            path=path if path is not None else resolved_path,
+            server_port=server_port if server_port is not None else resolved_port,
+        )
+
+    def fake_connect_sync(target: str, *, config: object = None) -> _FakeFacade:
+        captured["facade"] = (target, config)
+        return facade
+
+    def fake_open(serial: str, **kwargs: object) -> _FakeFastSession:
+        captured["fast"] = (serial, kwargs)
+        return _FakeFastSession(frames=[_bgra_frame()])
+
+    module = types.ModuleType("emuctl")
+    setattr(module, "resolve_vendor_adb", fake_resolve)
+    setattr(module, "AdbConfig", lambda **kwargs: ("adb", kwargs))
+    setattr(module, "DisplayConfig", lambda **kwargs: ("display", kwargs))
+    setattr(module, "EmuctlConfig", lambda **kwargs: ("config", kwargs))
+    setattr(module, "connect_sync", fake_connect_sync)
+    errors = types.ModuleType("emuctl.errors")
+    setattr(errors, "EmuctlError", RuntimeError)
+    setattr(errors, "DeviceStateError", _FakeDeviceStateError)
+    fast_module = types.ModuleType("emuctl.fast")
+    setattr(fast_module, "open_session_sync", fake_open)
+    monkeypatch.setitem(sys.modules, "emuctl", module)
+    monkeypatch.setitem(sys.modules, "emuctl.errors", errors)
+    monkeypatch.setitem(sys.modules, "emuctl.fast", fast_module)
+    return captured
+
+
+def test_adb_server_port_env_is_shared_by_facade_and_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ADB_SERVER_PORT", "5041")
+    facade = _FakeFacade()
+    captured = _install_fake_emuctl(monkeypatch, facade)
+
+    controller = emuctl_adapter.EmuctlController(_RecordingLogger(), device_serial="127.0.0.1:5555")
+
+    adb_config = captured["facade"][1][1]["adb"][1]
+    assert adb_config == {"path": None, "port": 5041}
+    # The env port is explicit transport input: no vendor binary is resolved.
+    assert captured["resolve"] == [("127.0.0.1:5555", None, 5041)]
+    assert captured["fast"] == ("127.0.0.1:5555", {"adb_path": None, "adb_server_port": 5041})
+    controller.stop()
+
+
+def test_resolved_vendor_binary_and_port_are_shared_by_facade_and_fast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ADB_SERVER_PORT", raising=False)
+    facade = _FakeFacade()
+    captured = _install_fake_emuctl(monkeypatch, facade, resolved_path="/vendor/adb")
+
+    controller = emuctl_adapter.EmuctlController(_RecordingLogger(), device_serial="127.0.0.1:21503")
+
+    adb_config = captured["facade"][1][1]["adb"][1]
+    assert adb_config == {"path": "/vendor/adb", "port": 5037}
+    # The fast session gets the same resolved transport, not an env-dependent one.
+    assert captured["fast"] == ("127.0.0.1:21503", {"adb_path": "/vendor/adb", "adb_server_port": 5037})
+    controller.stop()
+
+
+def test_default_port_is_shared_without_the_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ADB_SERVER_PORT", raising=False)
+    facade = _FakeFacade()
+    captured = _install_fake_emuctl(monkeypatch, facade)
+
+    controller = emuctl_adapter.EmuctlController(_RecordingLogger(), device_serial="127.0.0.1:5555")
+
+    assert captured["facade"][1][1]["adb"][1]["port"] == 5037
+    assert captured["fast"][1]["adb_server_port"] == 5037
+    controller.stop()
+
+
+class _FakeDeviceStateError(Exception):
+    """Stand-in for emuctl.errors.DeviceStateError."""
+
+
+def test_card_play_surfaces_device_state_error_without_a_facade_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[object] = []
+    fast = _FakeFastSession(
+        frames=[_bgra_frame()],
+        tap_error=_FakeDeviceStateError("stuck finger"),
+        events=events,
+    )
+    controller, facade = _controller(monkeypatch, fast_session=fast)
+    monkeypatch.setattr(base.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+    _install_fake_emuctl(monkeypatch, facade)
+
+    with pytest.raises(_FakeDeviceStateError):
+        controller.play_card((100, 200), (150, 320))
+
+    assert facade.calls.count(("click", 100, 200, 1, 0.0)) == 0
+    assert facade.calls.count(("click", 150, 320, 1, 0.0)) == 0
+    assert fast.close_calls == 1
+    assert controller.fast_capabilities == frozenset()
+
+
 def test_emuctl_controller_does_not_own_play_card_semantics() -> None:
     assert "play_card" not in emuctl_adapter.EmuctlController.__dict__
     assert "card_play" in emuctl_adapter.EmuctlController.__dict__
@@ -583,6 +701,7 @@ def test_start_app_missing_raises_bot_not_ready(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_connect_default_passes_display_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ADB_SERVER_PORT", raising=False)
     facade = _FakeFacade()
     captured: dict[str, object] = {}
 
