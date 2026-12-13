@@ -25,6 +25,10 @@ jobs:
       - name: Build package
         run: |
           uv run --group build scripts/setup_msi.py bdist_msi --target-version ${{github.ref_name}}
+      - name: Verify MSI installer contract
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/verify_msi.ps1 -DistDir ./dist -Version '${{ github.ref_name }}'
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v3
         with:
