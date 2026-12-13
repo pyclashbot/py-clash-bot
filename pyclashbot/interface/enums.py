@@ -76,6 +76,10 @@ class UIField(StrEnum):
     ADB_SERIAL = "adb_serial"
     GP_DEVICE_SERIAL = "gp_device_serial"
     BS_DEVICE_SERIAL = "bs_device_serial"
+    REMOTE_PLAY_USER_TOGGLE = "remote_play_user_toggle"
+    REMOTE_PLAY_URL = "remote_play_url"
+    REMOTE_PLAY_API_KEY = "remote_play_api_key"
+    REMOTE_FALLBACK_USER_TOGGLE = "remote_fallback_enabled"
 
 
 WIN_RATE_STAT_LABELS: dict[StatField, str] = {

@@ -1,0 +1,50 @@
+# Two jobs, both required:
+#
+# * offline-suite installs the dependencies users get from a plain `uv sync`,
+#   so it validates the configuration that ships without the optional extra.
+#   The clashnet-dependent tests skip here by design.
+# * remote-extra installs the optional `remote` extra, which pins
+#   clash-net-lib 0.3.0 (typed decoding) at commit d36b38e, so it validates the
+#   remote play path end to end. Re-point that pin (and this comment) when
+#   clash-net-lib publishes a 0.3.0 release.
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+# Least privilege: these jobs only read the repository.
+permissions:
+  contents: read
+
+jobs:
+  offline-suite:
+    name: Offline suite (default install)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run tests
+        run: uv run pytest
+
+  remote-extra:
+    name: Remote extra (typed clashnet 0.3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Run tests with the remote extra
+        run: uv run --extra remote pytest

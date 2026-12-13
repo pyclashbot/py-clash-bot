@@ -1,7 +1,7 @@
 """Per-fight pack recorder for the opt-in "record training data" feature.
 
 Writes one self-contained folder per fight (the "pack" format consumed by the
-royalestrat ``user_data`` importer):
+training-data importer):
 
     recordings/<slug>/
       capture.mkv            # lossless FFV1 video, 419x633, BGR, 3 fps  (only if dimension/color-exact)

@@ -15,6 +15,12 @@ from ttkbootstrap.constants import LEFT, READONLY, YES, X
 from ttkbootstrap.style import Colors
 from ttkbootstrap.widgets import ToolTip
 
+from pyclashbot.bot.play_sources import (
+    PlaySourceConfig,
+    PlaySourceConfigError,
+    clashnet_typed_api_available,
+    validate_play_source_config,
+)
 from pyclashbot.emulators import EmulatorType, get_available_emulators
 from pyclashbot.interface.config import (
     BLUESTACKS_DEVICE_CONFIG,
@@ -51,6 +57,7 @@ from pyclashbot.utils.platform import (
     recordings_total_bytes_all_locations,
     validate_recordings_path,
 )
+from pyclashbot.utils.redaction import endpoint_id
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -114,8 +121,11 @@ _TAB_SECTION_PADDING = (8, 6)
 _TAB_CONTAINER_PADDING = (10, 8)
 _NOTEBOOK_STYLE = "App.TNotebook"
 _NOTEBOOK_TAB_STYLE = "App.TNotebook.Tab"
-_NOTEBOOK_TAB_COUNT = 4
+_NOTEBOOK_TAB_COUNT = 5
 _NOTEBOOK_TAB_WIDTH_DIVISOR = 6  # Tcl tab width units vs notebook pixels (approx.)
+_REMOTE_ENTRY_KEYS = frozenset(
+    {UIField.REMOTE_PLAY_URL.value, UIField.REMOTE_PLAY_API_KEY.value},
+)
 _IDLE_STATUS = "Idle"
 _START_BLOCKED_MESSAGE = "Enable at least one Battles, Clan chat, or Collection job to start."
 _ACTION_BUTTON_IPAD = (18, 2)
@@ -161,6 +171,11 @@ class PyClashBotUI(ttk.Window):
         self.record_fights_var = ttk.BooleanVar(value=False)
         # Show the resolved default location in the box until the user picks a custom one.
         self.recording_folder_path_var = ttk.StringVar(value=get_recordings_dir())
+        self.remote_play_var = ttk.BooleanVar(value=False)
+        self.remote_url_var = ttk.StringVar(value="")
+        self.remote_api_key_var = ttk.StringVar(value="")
+        self.remote_fallback_var = ttk.BooleanVar(value=False)
+        self.remote_endpoint_id_var = ttk.StringVar(value="")
         self.advanced_settings_var = ttk.BooleanVar(value=False)
         self._config_callback: Callable[[dict[str, object]], None] | None = None
         self._open_logs_callback: Callable[[], None] | None = None
@@ -244,7 +259,27 @@ class PyClashBotUI(ttk.Window):
         values[UIField.DISCORD_RPC_TOGGLE.value] = bool(self.discord_rpc_var.get())
         values[UIField.RECORD_FIGHTS_TOGGLE.value] = bool(self.record_fights_var.get())
         values[UIField.RECORDING_FOLDER_PATH.value] = self.recording_folder_path_var.get() or ""
+        values.update(self._remote_values())
         return values
+
+    def _remote_values(self) -> dict[str, object]:
+        """Return the Remote tab's persisted values; the API key stays out of logs."""
+        return {
+            UIField.REMOTE_PLAY_USER_TOGGLE.value: bool(self.remote_play_var.get()),
+            UIField.REMOTE_PLAY_URL.value: self.remote_url_var.get().strip(),
+            UIField.REMOTE_PLAY_API_KEY.value: self.remote_api_key_var.get(),
+            UIField.REMOTE_FALLBACK_USER_TOGGLE.value: bool(self.remote_fallback_var.get()),
+        }
+
+    def _apply_remote_values(self, values: dict[str, object]) -> None:
+        if UIField.REMOTE_PLAY_USER_TOGGLE.value in values:
+            self.remote_play_var.set(bool(values[UIField.REMOTE_PLAY_USER_TOGGLE.value]))
+        if UIField.REMOTE_PLAY_URL.value in values:
+            self.remote_url_var.set(str(values[UIField.REMOTE_PLAY_URL.value] or ""))
+        if UIField.REMOTE_PLAY_API_KEY.value in values:
+            self.remote_api_key_var.set(str(values[UIField.REMOTE_PLAY_API_KEY.value] or ""))
+        if UIField.REMOTE_FALLBACK_USER_TOGGLE.value in values:
+            self.remote_fallback_var.set(bool(values[UIField.REMOTE_FALLBACK_USER_TOGGLE.value]))
 
     def set_all_values(self, values: dict[str, object]) -> None:
         theme_value: str | None = None
@@ -316,6 +351,8 @@ class PyClashBotUI(ttk.Window):
             if UIField.BS_DEVICE_SERIAL.value in values:
                 self.bs_device_serial_var.set(str(values[UIField.BS_DEVICE_SERIAL.value]))
 
+            self._apply_remote_values(values)
+
             self._update_google_play_comboboxes()
 
         finally:
@@ -343,6 +380,7 @@ class PyClashBotUI(ttk.Window):
             # An empty saved value means "default" -- show the resolved default path.
             self.recording_folder_path_var.set(saved_path or get_recordings_dir())
 
+        self._sync_remote_controls()
         self._show_current_emulator_settings()
 
     def set_button_state(self, state: str) -> None:
@@ -356,7 +394,7 @@ class PyClashBotUI(ttk.Window):
         # Disable/enable config widgets based on running state
         running = state == "running"
         for key, widget in self._config_widgets.items():
-            if key == "main_btn":
+            if key == "main_btn" or key in _REMOTE_ENTRY_KEYS:
                 continue
             try:
                 if isinstance(widget, ttk.Combobox):
@@ -400,6 +438,7 @@ class PyClashBotUI(ttk.Window):
         self._sync_job_extra_spinboxes()
         if self._job_toggle_checkbuttons:
             self._sync_all_job_toggle_appearances()
+        self._sync_remote_controls()
 
     def get_button_state(self) -> str:
         """Get the current button state: 'idle' or 'running'."""
@@ -466,16 +505,19 @@ class PyClashBotUI(ttk.Window):
 
         self.jobs_tab = ttk.Frame(self.notebook)
         self.emulator_tab = ttk.Frame(self.notebook)
+        self.remote_tab = ttk.Frame(self.notebook)
         self.stats_tab = ttk.Frame(self.notebook)
         self.misc_tab = ttk.Frame(self.notebook)
 
         self.notebook.add(self.jobs_tab, text="Jobs")
         self.notebook.add(self.emulator_tab, text="Emulator")
+        self.notebook.add(self.remote_tab, text="Remote")
         self.notebook.add(self.stats_tab, text="Stats")
         self.notebook.add(self.misc_tab, text="Misc")
 
         self._create_jobs_tab()
         self._create_emulator_tab()
+        self._create_remote_tab()
         self._create_stats_tab()
         self._create_misc_tab()
         self.after_idle(self._sync_notebook_tab_widths)
@@ -1047,6 +1089,188 @@ class PyClashBotUI(ttk.Window):
         ToolTip(self.adb_set_size_btn, "Set the emulator screen to 419x633 and density to 160.")
         ToolTip(self.adb_reset_size_btn, "Reset the emulator screen size and density to device defaults.")
 
+    def _create_remote_tab(self) -> None:
+        content = self._prepare_tab_page(self.remote_tab)
+
+        connection = self._section_labelframe(content, "Remote play")
+        connection.pack(fill=X, pady=(0, 6))
+
+        remote_checkbox = ttk.Checkbutton(
+            connection,
+            text="Use remote play",
+            variable=self.remote_play_var,
+            bootstyle="round-toggle",
+            command=self._on_remote_toggle,
+            state=tk.NORMAL if self._remote_play_available() else tk.DISABLED,
+        )
+        remote_checkbox.pack(anchor="w", pady=(0, 8))
+        self.remote_play_checkbox = remote_checkbox
+        self._trace_variable(self.remote_play_var)
+        self._register_config_widget(UIField.REMOTE_PLAY_USER_TOGGLE.value, remote_checkbox)
+
+        ttk.Label(connection, text="WebSocket URL:").pack(anchor="w", pady=(0, 2))
+        self.remote_url_entry = ttk.Entry(
+            connection,
+            textvariable=self.remote_url_var,
+            width=44,
+        )
+        self.remote_url_entry.pack(fill=X, pady=(0, 6))
+        self._trace_variable(self.remote_url_var)
+        self._register_config_widget(UIField.REMOTE_PLAY_URL.value, self.remote_url_entry)
+
+        endpoint_id_row = ttk.Frame(connection)
+        endpoint_id_row.pack(fill=X, pady=(0, 6))
+        ttk.Label(endpoint_id_row, text="Log ID:").pack(side=LEFT, padx=(0, 5))
+        self.remote_endpoint_id_entry = ttk.Entry(
+            endpoint_id_row,
+            textvariable=self.remote_endpoint_id_var,
+            state=READONLY,
+            width=32,
+        )
+        self.remote_endpoint_id_entry.pack(side=LEFT, fill=X, expand=True)
+
+        ttk.Label(connection, text="API key (optional):").pack(anchor="w", pady=(0, 2))
+        self.remote_api_key_entry = ttk.Entry(
+            connection,
+            textvariable=self.remote_api_key_var,
+            width=44,
+            show="*",
+        )
+        self.remote_api_key_entry.pack(fill=X, pady=(0, 4))
+        self._trace_variable(self.remote_api_key_var)
+        self._register_config_widget(UIField.REMOTE_PLAY_API_KEY.value, self.remote_api_key_entry)
+
+        self.remote_fallback_checkbox = ttk.Checkbutton(
+            connection,
+            text="Fall back to the local heuristic when remote play fails",
+            variable=self.remote_fallback_var,
+            bootstyle="round-toggle",
+        )
+        self.remote_fallback_checkbox.pack(anchor="w", pady=(0, 6))
+        self._trace_variable(self.remote_fallback_var)
+        self._register_config_widget(UIField.REMOTE_FALLBACK_USER_TOGGLE.value, self.remote_fallback_checkbox)
+
+        self.remote_feedback = ttk.Label(
+            connection,
+            text="",
+            font=("TkDefaultFont", 8),
+            bootstyle="secondary",
+        )
+        self.remote_feedback.pack(anchor="w", pady=(0, 4))
+        url_feedback_trace = self.remote_url_var.trace_add("write", self._update_remote_feedback)
+        self._traces.append((self.remote_url_var, url_feedback_trace))
+
+        ttk.Label(
+            connection,
+            text=(
+                "The API key is stored in plain text in your local user settings file. "
+                "Leave it blank if the endpoint does not require one."
+            ),
+            font=("TkDefaultFont", 8),
+            bootstyle="secondary",
+            wraplength=440,
+            justify=LEFT,
+        ).pack(anchor="w")
+
+        self._sync_remote_controls()
+
+    def _on_remote_toggle(self) -> None:
+        self._sync_remote_controls()
+        self._notify_config_change()
+
+    @staticmethod
+    def _remote_play_available() -> bool:
+        try:
+            return clashnet_typed_api_available()
+        except Exception:
+            return False
+
+    @staticmethod
+    def _remote_unavailable_message() -> str:
+        return (
+            "Remote play is unavailable in this build: it requires clash-net-lib 0.3 or newer "
+            "with typed decoding. The packaged app does not ship that dependency; install the "
+            "remote extra and run from source to enable it."
+        )
+
+    def _sync_remote_controls(self) -> None:
+        """Enable the remote controls only while available, on, and idle."""
+        if not hasattr(self, "remote_url_entry"):
+            return
+        available = self._remote_play_available()
+        if not available:
+            # A saved toggle from a build that shipped the transport must not stay
+            # on: preflight rejects it and the disabled checkbox could not clear it.
+            try:
+                if bool(self.remote_play_var.get()):
+                    self.remote_play_var.set(False)
+            except tk.TclError:
+                pass
+        checkbox = getattr(self, "remote_play_checkbox", None)
+        if checkbox is not None:
+            try:
+                checkbox.configure(
+                    state=tk.NORMAL if available and self._button_state != "running" else tk.DISABLED,
+                )
+            except tk.TclError:
+                pass
+        enabled = available and bool(self.remote_play_var.get()) and self._button_state != "running"
+        state = tk.NORMAL if enabled else tk.DISABLED
+        for entry in (self.remote_url_entry, self.remote_api_key_entry):
+            try:
+                entry.configure(state=state)
+            except tk.TclError:
+                continue
+        fallback_checkbox = self.__dict__.get("remote_fallback_checkbox")
+        if fallback_checkbox is not None:
+            try:
+                fallback_checkbox.configure(state=state)
+            except tk.TclError:
+                pass
+        self._update_remote_feedback()
+
+    def _update_remote_feedback(self, *_: object) -> None:
+        """Validate the remote URL live; never display the API key."""
+        label = getattr(self, "remote_feedback", None)
+        if label is None:
+            return
+        if not self._remote_play_available():
+            label.configure(text=self._remote_unavailable_message(), bootstyle="danger")
+            return
+        url = self.remote_url_var.get()
+        self.remote_endpoint_id_var.set(endpoint_id(url) if url.strip() else "")
+        if not self.remote_play_var.get():
+            label.configure(
+                text="Remote play is off; battles use the built-in local heuristic.",
+                bootstyle="secondary",
+            )
+            return
+        try:
+            validate_play_source_config(
+                PlaySourceConfig(
+                    remote_enabled=True,
+                    remote_url=url,
+                    remote_api_key=str(self.remote_api_key_var.get()),
+                ),
+            )
+        except PlaySourceConfigError as exc:
+            label.configure(text=str(exc), bootstyle="danger")
+            return
+        if self._random_plays_enabled():
+            label.configure(
+                text="Remote play cannot be combined with 'Random card plays'. Turn off one of them to start.",
+                bootstyle="danger",
+            )
+            return
+        label.configure(
+            text="Remote play is configured. Start a battle to connect.",
+            bootstyle="success",
+        )
+
+    def _random_plays_enabled(self) -> bool:
+        var = self.jobs_vars.get(UIField.RANDOM_PLAYS_USER_TOGGLE)
+        return bool(var.get()) if var is not None else False
+
     def _create_stats_tab(self) -> None:
         content = self._prepare_tab_page(self.stats_tab)
         content.columnconfigure(0, weight=1, uniform="stats_cols")
@@ -1307,7 +1531,10 @@ class PyClashBotUI(ttk.Window):
         self._config_widgets[key] = widget
 
     def _notify_config_change(self, *_: object) -> None:
-        if self._suspend_traces > 0 or self._config_callback is None:
+        if self._suspend_traces > 0:
+            return
+        self._update_remote_feedback()
+        if self._config_callback is None:
             return
         if self._button_state == "idle":
             self._sync_start_button_readiness()
