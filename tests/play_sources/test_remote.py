@@ -610,6 +610,57 @@ def test_remote_handshake_retries_are_bounded_by_connect_timeout(monkeypatch: py
     assert clock[0] - started < 11.0
 
 
+def test_remote_handshake_stall_after_two_503s_stays_inside_connect_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two 503s then a stalled third attempt must not multiply the connect budget.
+
+    The transport honours whatever ``connect_timeout`` it is handed, so an
+    attempt that stalls burns its whole grant. Re-granting the full timeout to
+    every attempt lets 4.5 s + 4.5 s + 10 s reach ~19.75 s on a 10 s budget,
+    which a user waiting on a started match cannot tell from a hang.
+    """
+    clock = [100.0]
+    monkeypatch.setattr(remote_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    granted: list[float] = []
+
+    class _TimeoutHonouringClient(FakeClient):
+        def connect(self) -> Capabilities | None:
+            budget = granted[-1]
+            if len(granted) <= 2:
+                # A 503 comes back long before the socket could time out.
+                clock[0] += min(budget, 4.5)
+                raise ConnectionError("upstream 503")
+            # The third attempt stalls inside the handshake until its grant runs out.
+            clock[0] += budget
+            raise TimeoutError("timed out waiting for hello_ack")
+
+    def factory(url: str, **kwargs: object) -> FakeClient:
+        granted.append(cast("float", kwargs["connect_timeout"]))
+        return _TimeoutHonouringClient()
+
+    connect_timeout = 10.0
+    source = RemotePlaySource(
+        "wss://example.invalid/cnp",
+        connect_timeout=connect_timeout,
+        client_factory=factory,
+    )
+    started = clock[0]
+
+    with pytest.raises(RemotePlaySourceError):
+        source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    elapsed = clock[0] - started
+    # The two 503s were still retried as transient, so the stall was reached.
+    assert len(granted) == 3
+    assert elapsed <= connect_timeout + 0.25, f"handshake took {elapsed:.2f} s on a {connect_timeout} s budget"
+    # Every attempt drew on the one handshake budget instead of a fresh one.
+    assert all(budget > 0 for budget in granted)
+    assert granted[0] <= connect_timeout
+    assert granted[-1] <= 0.3
+
+
 class _DisconnectingClient(FakeClient):
     """Reports a dropped socket on the first drain."""
 

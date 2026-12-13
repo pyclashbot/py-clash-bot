@@ -89,6 +89,10 @@ _STALE_AFTER_MARGIN_S = 0.1
 
 _MAX_CONNECT_ATTEMPTS = 3
 _CONNECT_BACKOFF_S = (0.25, 0.5)
+# Floor for a single handshake attempt once the shared budget is spent: a zero
+# timeout would fail before the socket is even opened, so the last attempt gets
+# a token slice and the handshake still ends within one connect timeout.
+_MIN_CONNECT_BUDGET_S = 0.05
 _MAX_CONSECUTIVE_TRANSIENT_ERRORS = 3
 # Auth requires an explicit HTTP status context or an auth word; websockets'
 # InvalidStatus covers every non-101 upgrade response, so it is never a marker.
@@ -423,7 +427,10 @@ class RemotePlaySource:
         for attempt in range(1, _MAX_CONNECT_ATTEMPTS + 1):
             attempt_client: CnPClient | None = None
             try:
-                attempt_client = self._build_client()
+                # Every attempt and every backoff draws on the one budget above,
+                # so a stalled handshake cannot spend a fresh timeout per retry.
+                remaining_s = max(_MIN_CONNECT_BUDGET_S, connect_deadline - time.monotonic())
+                attempt_client = self._build_client(connect_timeout=remaining_s)
                 capabilities = attempt_client.connect()
                 if capabilities is not None and not capabilities["play"]:
                     raise RemotePlaySourceError("remote server does not advertise play support")
@@ -577,13 +584,21 @@ class RemotePlaySource:
         formatted = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip()
         return self._redact(formatted)
 
-    def _build_client(self) -> CnPClient:
+    def _build_client(self, *, connect_timeout: float | None = None) -> CnPClient:
+        """Build a client that may spend at most ``connect_timeout`` seconds connecting.
+
+        ``connect_timeout`` is what remains of the handshake budget; the source's
+        configured timeout is only the default for a client built outside a
+        handshake.
+        """
+        if connect_timeout is None:
+            connect_timeout = self.connect_timeout
         kwargs: dict[str, object] = {
             "session_id": self.session_id,
             "consent_training": self.consent_training,
             "client_name": self.client_name,
             "client_version": self.client_version,
-            "connect_timeout": self.connect_timeout,
+            "connect_timeout": connect_timeout,
             "request_timeout": self.request_timeout,
         }
         extras: dict[str, object] = {
@@ -609,7 +624,7 @@ class RemotePlaySource:
             consent_training=self.consent_training,
             client_name=self.client_name,
             client_version=self.client_version,
-            connect_timeout=self.connect_timeout,
+            connect_timeout=connect_timeout,
             request_timeout=self.request_timeout,
             # A live battle must not sit inside a handshake retry loop: a dropped
             # connection should surface to step() instead of reconnecting blind.
