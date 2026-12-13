@@ -492,6 +492,77 @@ def test_remote_default_pacing_delivers_actions_at_220ms_rtt() -> None:
     source.close()
 
 
+@pytest.mark.parametrize("rtt_ms", [100, 220, 300, 450, 550, 650, 740, 900])
+def test_remote_either_plays_or_fails_over_across_the_rtt_band(
+    rtt_ms: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No RTT may leave the source returning ``None`` forever.
+
+    A reply drained on tick ``k+1`` (<=450 ms at 3 Hz) is inside
+    ``[latest_seq, latest_sent_seq]`` and must become a play. A reply first
+    drained on tick ``k+2`` (540 ms+) is outside that window; the drain,
+    liveness check and selector must all reject it so the response timeout
+    fires instead of the rejected reply suppressing it.
+    """
+    clock = [1000.0]
+    monkeypatch.setattr(remote_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    source = make_remote_source(
+        _RttClient(rtt_s=rtt_ms / 1000.0),
+        reply_wait_s=remote_module.DEFAULT_REPLY_WAIT_S,
+        response_timeout_s=1.0,
+    )
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    interval = 1.0 / source.hz
+    started = clock[0]
+
+    plays: list[PlayAction] = []
+    timed_out = False
+    try:
+        for seq in range(1, 40):
+            action = source.step(frame(), seq, seq * interval)
+            if action is not None:
+                plays.append(action)
+                break
+            # Pace the ticks like the fight loop at the source's default rate.
+            clock[0] = max(clock[0], started + seq * interval)
+    except RemotePlaySourceError as exc:
+        assert "no usable remote message" in str(exc)
+        timed_out = True
+    finally:
+        source.close()
+
+    assert plays or timed_out, f"{rtt_ms} ms RTT neither played nor failed over"
+    if rtt_ms <= 450:
+        assert plays, f"{rtt_ms} ms RTT is inside the window but returned no play"
+    else:
+        assert timed_out, f"{rtt_ms} ms RTT played a stale frame instead of failing over"
+
+
+def test_remote_liveness_and_selector_share_one_acceptance_rule() -> None:
+    source = RemotePlaySource("wss://example.invalid/cnp")
+    now = time.monotonic()
+    source._sent_at[1] = now
+    source._sent_at[2] = now
+    play: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 0.0}
+    # Tick k+2: frame 2 is the newest completed frame and 3 is just sent, so a
+    # reply for 1 is two frames old while a reply for 2 is still acceptable.
+    accepted = decoded_play(2, play)
+    rejected = decoded_play(1, play)
+
+    def fresh(message: DecodedPlayMessage) -> bool:
+        return source._is_fresh_reply(message, latest_seq=2, latest_sent_seq=3, now=now)
+
+    assert fresh(accepted) is True
+    assert source._select_action([accepted], latest_seq=2, latest_sent_seq=3, now=now) is not None
+
+    assert fresh(rejected) is False
+    assert source._has_recent_message([rejected], now, latest_seq=2, latest_sent_seq=3) is False
+    assert source._select_action([rejected], latest_seq=2, latest_sent_seq=3, now=now) is None
+    source.close()
+
+
 def test_remote_real_client_disables_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
@@ -691,6 +762,16 @@ def test_remote_clamps_reply_wait_to_one_frame() -> None:
 
     assert clamped.reply_wait_s == pytest.approx(0.2)
     assert kept.reply_wait_s == pytest.approx(0.05)
+
+
+def test_remote_clamps_reply_wait_before_sizing_the_stale_window() -> None:
+    # The window must be built from the clamped wait step() actually uses. With
+    # the old ordering an unclamped 0.5 s wait sized the window at 0.933 s, then
+    # reply_wait_s was clamped to 0.333 s, leaving 0.6 s of slack.
+    source = RemotePlaySource("wss://example.invalid/cnp", hz=3.0, reply_wait_s=0.5, stale_after_s=0.01)
+
+    assert source.reply_wait_s == pytest.approx(1.0 / 3.0)
+    assert source.stale_after_s == pytest.approx(1.0 / 3.0 + 1.0 / 3.0 + remote_module._STALE_AFTER_MARGIN_S)
 
 
 def test_decoded_builders_match_upstream_decoder() -> None:

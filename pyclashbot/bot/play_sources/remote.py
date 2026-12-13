@@ -289,6 +289,18 @@ class RemotePlaySource:
         if "play" not in want:
             raise ValueError("want must include 'play'; this source has no decision to execute otherwise")
 
+        # Clamp the wait to one frame before sizing the window: the window is
+        # built from the values step() will actually use, so the ordering can
+        # never leave a window narrower than the tick it has to cover.
+        max_reply_wait_s = 1.0 / hz
+        if reply_wait_s > max_reply_wait_s:
+            _log.warning(
+                "reply_wait_s=%.3fs is longer than one frame at %.1f Hz; clamping to %.3fs",
+                reply_wait_s,
+                hz,
+                max_reply_wait_s,
+            )
+            reply_wait_s = max_reply_wait_s
         min_stale_after_s = 1.0 / hz + reply_wait_s + _STALE_AFTER_MARGIN_S
         if stale_after_s < min_stale_after_s:
             _log.warning(
@@ -299,14 +311,6 @@ class RemotePlaySource:
                 min_stale_after_s,
             )
             stale_after_s = min_stale_after_s
-        if reply_wait_s > 1.0 / hz:
-            _log.warning(
-                "reply_wait_s=%.3fs is longer than one frame at %.1f Hz; clamping to %.3fs",
-                reply_wait_s,
-                hz,
-                1.0 / hz,
-            )
-            reply_wait_s = 1.0 / hz
 
         self.url = url
         self._redaction_values = redaction_values_for_url(url)
@@ -499,21 +503,31 @@ class RemotePlaySource:
             messages = self._drain_until_reply(int(seq))
             self._observe_decoder_counters()
             now = time.monotonic()
+            # Keep the pre-send latest_seq for every decision this tick: the
+            # selector, liveness and the drain must judge the same seq window.
+            latest_seq = self._latest_seq
+            latest_sent_seq = max(latest_seq, int(seq))
             # Actions for the frame just sent (or the previous one) are still
             # fresh; anything older than the last completed frame is stale.
             action = self._select_action(
                 messages,
-                latest_seq=self._latest_seq,
-                latest_sent_seq=max(self._latest_seq, int(seq)),
+                latest_seq=latest_seq,
+                latest_sent_seq=latest_sent_seq,
                 now=now,
                 observed_at=self._observed_at,
             )
-            self._latest_seq = max(self._latest_seq, int(seq))
+            self._latest_seq = latest_sent_seq
             if action is not None:
                 self._transient_error_count = 0
             elif self._transient_error_count >= _MAX_CONSECUTIVE_TRANSIENT_ERRORS:
                 raise RemotePlaySourceUpstreamError(self._upstream_failure_message())
-            if self._has_recent_message(messages, now):
+            if self._has_recent_message(
+                messages,
+                now,
+                latest_seq=latest_seq,
+                latest_sent_seq=latest_sent_seq,
+                observed_at=self._observed_at,
+            ):
                 self._last_message_at = now
             elif now - self._last_message_at > self.response_timeout_s:
                 raise TimeoutError(
@@ -661,10 +675,10 @@ class RemotePlaySource:
     def _drain_until_reply(self, seq: int) -> list[DecodedPlayMessage | DecodedErrorMessage]:
         """Collect decoded messages, waiting briefly for the reply to ``seq``.
 
-        Returns as soon as a play (or fatal error) for ``seq`` arrives, or as soon
-        as an unactioned play/error for the newest frame already sent is queued:
-        waiting for a reply that arrives after one frame only costs the acceptance
-        window without making the action fresher.
+        Returns as soon as a reply the selector will accept is queued, or as soon
+        as an unactioned usable reply for the newest frame already sent is queued:
+        waiting for a reply that arrives after the acceptance window only costs
+        latency without making the action fresher.
 
         Returns ``reply_wait_s=0`` non-blocking drain behaviour, and stops waiting
         as soon as the client reports a disconnect (``step`` then raises).
@@ -674,7 +688,8 @@ class RemotePlaySource:
             return []
 
         wait_s = self.reply_wait_s
-        latest_sent_seq = max(self._latest_seq, seq)
+        latest_seq = self._latest_seq
+        latest_sent_seq = max(latest_seq, seq)
         deadline = time.monotonic() + wait_s
         messages: list[DecodedPlayMessage | DecodedErrorMessage] = []
         while True:
@@ -685,7 +700,13 @@ class RemotePlaySource:
             messages.extend(batch)
             if wait_s <= 0:
                 return messages
-            if self._has_actionable_reply(messages, latest_sent_seq, observed_at):
+            if self._has_actionable_reply(
+                messages,
+                latest_seq=latest_seq,
+                latest_sent_seq=latest_sent_seq,
+                now=observed_at,
+                observed_at=self._observed_at,
+            ):
                 return messages
             if not client.connected:
                 return messages
@@ -697,42 +718,66 @@ class RemotePlaySource:
     def _has_actionable_reply(
         self,
         messages: list[DecodedPlayMessage | DecodedErrorMessage],
+        *,
+        latest_seq: int,
         latest_sent_seq: int,
         now: float,
+        observed_at: Mapping[int, float] | None = None,
     ) -> bool:
-        """True when the queued messages already answer the current frame."""
-        for message in messages:
-            if self._is_reply_for(message, latest_sent_seq):
-                return True
-            if self._is_fresh_reply(message, latest_sent_seq=latest_sent_seq, now=now):
-                return True
-        return False
+        """True when the queued messages already answer the current frame.
+
+        Uses the same acceptance rule as ``_select_action``, so the wait can only
+        be cut short by a message the selector will actually act on (or whose
+        error it will surface).
+        """
+        return any(
+            self._is_fresh_reply(
+                message,
+                latest_seq=latest_seq,
+                latest_sent_seq=latest_sent_seq,
+                now=now,
+                observed_at=observed_at,
+            )
+            for message in messages
+        )
 
     def _is_fresh_reply(
         self,
         message: DecodedPlayMessage | DecodedErrorMessage,
         *,
+        latest_seq: int,
         latest_sent_seq: int,
         now: float,
+        observed_at: Mapping[int, float] | None = None,
     ) -> bool:
-        """True for a play/error that is still usable by ``_select_action``."""
+        """The single acceptance rule for draining, liveness and selection.
+
+        A reply is usable only for a frame in ``[latest_seq, latest_sent_seq]``
+        (the newest completed frame or the one just sent), not already acted on,
+        and first observed within ``stale_after_s`` of its send. Age is the only
+        reason a frame inside that seq window is discarded; draining, liveness
+        and ``_select_action`` all call this, so "fresh" and "selected" cannot
+        disagree.
+        """
         if _is_error_message(message):
+            # Only errors for the current/newest frame are fatal; a late error
+            # for a frame we already moved past is not.
             error_seq = message.get("seq")
             return error_seq is None or error_seq >= latest_sent_seq
         if not _is_play_message(message):
             return False
         message_seq = message.get("seq")
-        if message_seq is None or message_seq <= self._last_action_seq or message_seq > latest_sent_seq:
+        if not isinstance(message_seq, int):
+            return False
+        if message_seq < latest_seq or message_seq > latest_sent_seq:
+            return False
+        if message_seq <= self._last_action_seq:
             return False
         sent = self._sent_at.get(message_seq)
-        return sent is None or now - sent <= self.stale_after_s
-
-    @staticmethod
-    def _is_reply_for(message: DecodedPlayMessage | DecodedErrorMessage, seq: int) -> bool:
-        if message.get("type") == "error":
-            error_seq = message.get("seq")
-            return error_seq is None or error_seq == seq
-        return message.get("type") == "play" and message.get("seq") == seq
+        if sent is None:
+            return True
+        reference = now if observed_at is None else observed_at.get(message_seq, now)
+        return reference - sent <= self.stale_after_s
 
     def _remember_observed_at(
         self,
@@ -761,8 +806,13 @@ class RemotePlaySource:
             if _is_error_message(message):
                 # Only errors for the current/newest frame are fatal; a late error
                 # for a frame we already moved past must not abort the fight.
-                error_seq = message.get("seq")
-                if error_seq is not None and error_seq < newest_sent:
+                if not self._is_fresh_reply(
+                    message,
+                    latest_seq=latest_seq,
+                    latest_sent_seq=newest_sent,
+                    now=now,
+                    observed_at=observed_at,
+                ):
                     continue
                 error = message.get("error")
                 code = error.get("code", "error")
@@ -776,22 +826,19 @@ class RemotePlaySource:
                 raise RemotePlaySourceError(self._redact(f"remote error {code}: {detail}"))
 
             if _is_play_message(message):
+                # Same acceptance rule as the drain and the liveness check: a frame
+                # outside [latest_seq, newest_sent], already actioned, or first seen
+                # after its deadline is dropped here and must not count elsewhere.
+                if not self._is_fresh_reply(
+                    message,
+                    latest_seq=latest_seq,
+                    latest_sent_seq=newest_sent,
+                    now=now,
+                    observed_at=observed_at,
+                ):
+                    continue
                 seq = message.get("seq")
-                if seq is None:
-                    continue
-                # A malformed server can report a seq we have not sent yet. Accepting
-                # it would poison _last_action_seq and suppress every real action.
-                if seq > newest_sent:
-                    continue
-                # Drop actions for a frame older than the newest completed frame, and
-                # never replay an action we already returned.
-                if seq < latest_seq or seq <= self._last_action_seq:
-                    continue
-                sent = self._sent_at.get(seq)
-                # Judge freshness at the moment the reply was drained, not after the
-                # rest of the wait: a reply is no older than when we first saw it.
-                reference = now if observed_at is None else observed_at.get(seq, now)
-                if sent is not None and reference - sent > self.stale_after_s:
+                if not isinstance(seq, int):
                     continue
                 play = message.get("play")
                 if play is None:
@@ -802,8 +849,9 @@ class RemotePlaySource:
                     playable=message.get("playable"),
                     envelope_model=message.get("model"),
                 )
-                # The accepted window is two frames wide, so a late reply for the
-                # previous frame can arrive after the current one. Keep the freshest.
+                # The window is the frame just sent plus the newest completed one,
+                # so a late reply for the previous frame can arrive after the
+                # current one. Keep the freshest.
                 if action is not None and (selected is None or seq > selected.seq):
                     selected = action
         if selected is not None:
@@ -896,24 +944,27 @@ class RemotePlaySource:
         self,
         messages: list[DecodedPlayMessage | DecodedErrorMessage],
         now: float,
+        *,
+        latest_seq: int,
+        latest_sent_seq: int,
+        observed_at: Mapping[int, float] | None = None,
     ) -> bool:
-        """True when the server replied for a frame still inside the window.
+        """True when the server sent a reply the selector can still accept.
 
-        Only a usable reply counts as liveness; replies that are already too old
-        to act on must not keep the response timeout from firing forever.
+        Uses the same acceptance rule as ``_select_action``: a reply outside the
+        seq window or past its deadline must not keep the response timeout from
+        firing forever.
         """
-        for message in messages:
-            if _is_error_message(message):
-                return True
-            if not _is_play_message(message):
-                continue
-            message_seq = message.get("seq")
-            if message_seq is None:
-                return True
-            sent = self._sent_at.get(message_seq)
-            if sent is None or now - sent <= self.stale_after_s:
-                return True
-        return False
+        return any(
+            self._is_fresh_reply(
+                message,
+                latest_seq=latest_seq,
+                latest_sent_seq=latest_sent_seq,
+                now=now,
+                observed_at=observed_at,
+            )
+            for message in messages
+        )
 
     def _prune_sent_at(self) -> None:
         if len(self._sent_at) <= 64:

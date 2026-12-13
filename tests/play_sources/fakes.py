@@ -11,6 +11,7 @@ import pyclashbot.bot.play_sources.heuristic as heuristic
 from pyclashbot.bot import fight
 from pyclashbot.bot.play_sources import (
     DEFAULT_HZ,
+    DEFAULT_RESPONSE_TIMEOUT_S,
     DEFAULT_STALE_AFTER_S,
     FRAME_H,
     FRAME_W,
@@ -174,6 +175,7 @@ def make_remote_source(
     hello_metadata: dict[str, object] | None = None,
     model_version: str | None = None,
     stale_after_s: float = DEFAULT_STALE_AFTER_S,
+    response_timeout_s: float = DEFAULT_RESPONSE_TIMEOUT_S,
     hz: float = DEFAULT_HZ,
     reply_wait_s: float = 0.0,
 ) -> RemotePlaySource:
@@ -187,6 +189,7 @@ def make_remote_source(
         hello_metadata=hello_metadata,
         model_version=model_version,
         stale_after_s=stale_after_s,
+        response_timeout_s=response_timeout_s,
         hz=hz,
         reply_wait_s=reply_wait_s,
     )
