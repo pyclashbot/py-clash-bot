@@ -35,13 +35,14 @@ headless = [
 # Optional CNP transport for RemotePlaySource. The bot runs without it; remote
 # play raises a clear error until this extra is installed.
 #
-# Pinned to the tip of clash-net-lib's `fix/client-lifecycle` branch
-# (0.3.0, commit 3df1c14), which provides `clashnet.decode` and reports a
-# truthful `connected`/`fatal` lifecycle so a mid-battle disconnect surfaces
-# immediately. Re-point this pin (and uv.lock) at a release/tag once
-# clash-net-lib publishes 0.3.0.
+# Pinned to the merge commit of clash-net-lib #60 on master (0.3.0, db4345f),
+# which provides `clashnet.decode` and reports a truthful `connected`/`fatal`
+# lifecycle so a mid-battle disconnect surfaces immediately. A commit on the
+# default branch is reachable, unlike the feature-branch head it replaces.
+# Re-point this pin (and uv.lock) at a release/tag once clash-net-lib publishes
+# 0.3.0.
 remote = [
-    "clash-net-lib[client] @ git+https://github.com/pyclashbot/clash-net-lib@3df1c144a5e39d877f5ad4587e87b3c32bf8cb5c",
+    "clash-net-lib[client] @ git+https://github.com/pyclashbot/clash-net-lib@db4345fd6fcea64c836183782ea7e5ebda483a72",
 ]
 
 [tool.setuptools.packages.find]
