@@ -132,7 +132,7 @@ jobs:
           enable-cache: true
       - name: Build package
         run: |
-          uv run --group build scripts/setup_macos.py --target-version v0.0.0
+          uv run --group build --extra headless scripts/setup_macos.py --target-version v0.0.0
       - name: Upload DMG Artifact
         uses: actions/upload-artifact@v4
         with:
