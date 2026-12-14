@@ -71,6 +71,10 @@ pyinstaller_args = [
     str(build_dir),
     "--specpath",
     str(ROOT_DIR),
+    "--hidden-import",
+    "emuctl",
+    "--collect-submodules",
+    "emuctl",
     *add_data_args,
 ]
 
