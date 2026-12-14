@@ -514,12 +514,35 @@ class BlueStacksEmulatorController(AdbBasedController):
             ok = (state.returncode == 0) and (state.stdout and "device" in state.stdout)
         return ok
 
+    @staticmethod
+    def _instance_process_pattern(player_path: str, internal: str | None) -> str:
+        """POSIX ERE scoped to this instance's player process (pgrep/pkill -f).
+
+        Air boots its single configured instance both from our ``--instance
+        <internal>`` launch and from a bare app launch (``open -a``/Finder); both
+        are this instance, so both must be observed and stopped. The pattern is
+        anchored on the full player path, so the sibling updater/Desktop binaries
+        never match. With no known instance (a MIM-launched player during first-run
+        adoption) any launch of this player is the only thing left to scope to.
+        """
+        escaped = re.escape(player_path)
+        if not internal:
+            return f"{escaped}( |$)"
+        launch = re.escape(f"{player_path} --instance {internal}")
+        return f"({launch}( |$)|{escaped}$)"
+
     def _is_this_instance_running(self) -> bool:
         if is_macos():
-            # Check for BlueStacks process with instance argument
+            # Exit status only: 0 = a process whose command line matches the scoped
+            # player pattern, 1 = none. pgrep's stdout is never parsed.
+            pattern = self._instance_process_pattern(self.emulator_executable_path, self.internal_name)
             try:
-                res = run_command(["pgrep", "-fl", "BlueStacks"], timeout=10)
-                return self.internal_name is not None and self.internal_name in (res.stdout or "")
+                res = run_command(["pgrep", "-f", pattern], timeout=10)
+                if res.returncode not in (0, 1):
+                    # pgrep 2/3 = unusable pattern / OS error: unknown, not "stopped".
+                    self.logger.change_status("[Bluestacks 5] pgrep failed checking for a running instance")
+                    raise EmulatorNotReadyError("BlueStacks 5 could not determine whether the instance is running")
+                return res.returncode == 0
             except EmulatorNotReadyError:
                 # Must precede the blanket handler below: EmulatorNotReadyError is a
                 # RuntimeError, so `except Exception` would swallow it and turn an
@@ -584,11 +607,10 @@ class BlueStacksEmulatorController(AdbBasedController):
     def stop(self, display_name: str | None = None):
         """Stop only this instance."""
         if is_macos():
-            # Kill BlueStacks processes matching our instance
-            if self.internal_name:
-                subprocess.run(["pkill", "-f", f"BlueStacks.*{self.internal_name}"], check=False)
-            else:
-                subprocess.run(["pkill", "-f", "BlueStacks"], check=False)
+            # Kill only this instance's player (bare or --instance launch). Never
+            # the vendor's broad "BlueStacks" sweep: BlueStacks Desktop is separate.
+            pattern = self._instance_process_pattern(self.emulator_executable_path, self.internal_name)
+            subprocess.run(["pkill", "-f", pattern], check=False)
         else:
             # Windows: Stop using window title match
             title = display_name or self.instance_name
