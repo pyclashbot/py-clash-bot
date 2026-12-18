@@ -11787,7 +11787,9 @@ def switch_side():
         pixel_coords = numpy.array(all_coords)
         iar_pixels = battle_iar[pixel_coords[:, 0], pixel_coords[:, 1]]
         bridge_iar_pixels = bridge_iar[pixel_coords[:, 0], pixel_coords[:, 1]]
-        bridge_color_offset.append(numpy.linalg.norm(iar_pixels - bridge_iar_pixels))
+        # Subtract in a signed type so darker pixels don't wrap around to 255.
+        diff = numpy.subtract(iar_pixels, bridge_iar_pixels, dtype=numpy.int16)
+        bridge_color_offset.append(numpy.linalg.norm(diff))
 
     if bridge_color_offset[0] > bridge_color_offset[1]:
         return bridge_color_offset[0], "left"
