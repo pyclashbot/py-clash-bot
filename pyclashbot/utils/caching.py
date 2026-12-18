@@ -8,11 +8,10 @@ from os import makedirs, remove
 from os.path import exists, join
 from typing import Any
 
+from pyclashbot.utils.constants import APP_NAME
 from pyclashbot.utils.platform import get_app_data_dir
 
-MODULE_NAME = "py-clash-bot"
-
-top_level = get_app_data_dir(MODULE_NAME)
+top_level = get_app_data_dir(APP_NAME)
 
 
 class FileCache:

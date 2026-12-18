@@ -7,17 +7,53 @@ import threading
 import time
 import zipfile
 from functools import wraps
-from os import listdir, makedirs, remove
+from os import SEEK_END, listdir, makedirs, remove
 from os.path import abspath, basename, exists, getmtime, join, normcase
 
+from pyclashbot.utils.constants import APP_NAME
 from pyclashbot.utils.platform import get_log_dir
 from pyclashbot.utils.versioning import __version__
 
 LOGS_TO_KEEP = 10
 
-log_dir = get_log_dir("py-clash-bot")
+# Cap how much of a log file is read while searching for the tail, so a huge or
+# newline-free log can't stall the GUI thread.
+LOG_READ_CHUNK = 8192
+LOG_READ_MAX_BYTES = 512 * 1024
+
+log_dir = get_log_dir(APP_NAME)
 log_name = join(log_dir, time.strftime("%Y-%m-%d_%H-%M", time.localtime()) + ".txt")
 archive_name: str = join(log_dir, "logs.zip")
+
+
+def read_log_tail(path: str, max_lines: int) -> list[str] | None:
+    """Return the last max_lines lines of path, or None if it can't be read."""
+    if max_lines <= 0:
+        return []
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, SEEK_END)
+            remaining = handle.tell()
+            data = b""
+            read_bytes = 0
+            while remaining > 0 and read_bytes < LOG_READ_MAX_BYTES:
+                step = min(LOG_READ_CHUNK, remaining, LOG_READ_MAX_BYTES - read_bytes)
+                remaining -= step
+                handle.seek(remaining)
+                data = handle.read(step) + data
+                read_bytes += step
+                if data.count(b"\n") > max_lines:
+                    break
+    except OSError:
+        return None
+
+    text = data.decode("utf-8", errors="replace")
+    # A partial first line may be cut mid-line when the cap is hit; drop it if
+    # more of the file was left unread.
+    lines = text.splitlines()
+    if remaining > 0 and lines:
+        lines = lines[1:]
+    return lines[-max_lines:]
 
 
 def compress_logs() -> None:
