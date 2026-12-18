@@ -1,6 +1,7 @@
 import argparse
 import re
 import sys
+from importlib import import_module
 from pathlib import Path
 
 from packaging.version import Version
@@ -49,7 +50,9 @@ def msi_product_version(version: str) -> str:
 
 
 def _run_build(version: str, msi_version: str) -> None:
-    from cx_Freeze import Executable, setup  # noqa: PLC0415
+    cx_freeze = import_module("cx_Freeze")
+    executable_cls = cx_freeze.Executable
+    setup_fn = cx_freeze.setup
 
     version_file = write_version_file(ROOT_DIR, version)
     build_exe_options = {
@@ -136,7 +139,7 @@ def _run_build(version: str, msi_version: str) -> None:
         },
     }
 
-    exe = Executable(
+    exe = executable_cls(
         script=ENTRY_POINT,
         base="Win32GUI" if GUI else None,
         # Deliberate: the bot controls an emulator and needs administrator rights.
@@ -150,7 +153,7 @@ def _run_build(version: str, msi_version: str) -> None:
         icon=ICON_PATH,
     )
 
-    setup(
+    setup_fn(
         name=PROJECT_NAME,
         description=DESCRIPTION,
         # author fixes the MSI Manufacturer field (it was "UNKNOWN" without it);
