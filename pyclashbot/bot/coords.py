@@ -3,7 +3,13 @@ from collections.abc import Sequence
 # --- Clash main / global ---
 POST_BATTLE_TOP_CROWNS_REGION = (70, 80, 350, 170)
 POST_BATTLE_BOTTOM_CROWNS_REGION = (70, 250, 350, 340)
-CLASH_MAIN_DEADSPACE_COORD = (35, 500)
+# Right-middle background on the current live 419x633 main menu: below the
+# "New Season!" banner, right of the arena/tower and "Catch Up" banner, above
+# the Battle bar. Keep clear of promotional widgets on the left rail/top bar.
+CLASH_MAIN_DEADSPACE_COORD = (355, 350)
+# Legacy left-edge pocket used only by select_mode to tap outside the open battle
+# mode panel (which can cover the right-middle deadspace while it is open).
+CLASH_MAIN_MODE_PANEL_DEADSPACE_COORD = (35, 500)
 
 # --- Nav ---
 CLASH_MAIN_OPTIONS_BURGER_BUTTON = (390, 62)
