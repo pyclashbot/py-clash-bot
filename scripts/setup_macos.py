@@ -12,7 +12,7 @@ import PyInstaller.__main__
 ROOT_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
-from scripts.build_version import detect_version, write_version_file
+from scripts.build_version import resolve_version, write_version_file
 
 PROJECT_NAME = "py-clash-bot"
 AUTHOR = "Matthew Miglio, Martin Miglio"
@@ -28,7 +28,7 @@ except (ValueError, IndexError):
     TARGET_VERSION = None
 
 # Resolve tagged/local build version and write it for runtime reporting
-VERSION = detect_version(ROOT_DIR, TARGET_VERSION)
+VERSION = resolve_version(TARGET_VERSION, None)
 version_file = write_version_file(ROOT_DIR, VERSION)
 
 # Clean previous builds

@@ -22,14 +22,20 @@ jobs:
         id: version
         shell: bash
         run: |
-          uv run --group build python scripts/build_version.py --github-env >> "$GITHUB_OUTPUT"
+          uv run --group build python scripts/build_version.py --sha "${{ github.sha }}" --github-output >> "$GITHUB_OUTPUT"
+      - name: Determine MSI version
+        id: msi
+        shell: bash
+        run: |
+          msi_version=$(uv run --group build python scripts/setup_msi.py --print-msi-version --target-version "${{ steps.version.outputs.version }}")
+          echo "msi_version=$msi_version" >> "$GITHUB_OUTPUT"
       - name: Build package
         run: |
           uv run --group build scripts/setup_msi.py bdist_msi --target-version "${{ steps.version.outputs.version }}"
       - name: Verify MSI installer contract
         shell: pwsh
         run: |
-          pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/verify_msi.ps1 -DistDir ./dist -Version '${{ steps.version.outputs.msi_version }}'
+          pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/verify_msi.ps1 -DistDir ./dist -Version '${{ steps.msi.outputs.msi_version }}'
       - name: MSI install smoke test
         shell: pwsh
         run: |
@@ -139,7 +145,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          uv run --group build python scripts/build_version.py --github-env >> "$GITHUB_OUTPUT"
+          uv run --group build python scripts/build_version.py --sha "${{ github.sha }}" --github-output >> "$GITHUB_OUTPUT"
       - name: Build package
         run: |
           uv run --group build scripts/setup_macos.py --target-version "${{ steps.version.outputs.version }}"
