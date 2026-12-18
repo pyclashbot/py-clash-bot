@@ -12,6 +12,8 @@ import PyInstaller.__main__
 ROOT_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
+from scripts.build_version import resolve_version, write_version_file
+
 PROJECT_NAME = "py-clash-bot"
 AUTHOR = "Matthew Miglio, Martin Miglio"
 DESCRIPTION = "Automated Clash Royale"
@@ -21,16 +23,13 @@ ICON_PATH = ROOT_DIR / "assets" / "pixel-pycb.ico"
 
 # Parse --target-version argument
 try:
-    VERSION = sys.argv[sys.argv.index("--target-version") + 1]
+    TARGET_VERSION = sys.argv[sys.argv.index("--target-version") + 1]
 except (ValueError, IndexError):
-    VERSION = "v0.0.0"
+    TARGET_VERSION = None
 
-# Write version file
-version_file = ROOT_DIR / "pyclashbot" / "__version__"
-if not version_file.exists():
-    version_file.touch()
-with version_file.open("w", encoding="utf-8") as f:
-    f.write(VERSION)
+# Resolve tagged/local build version and write it for runtime reporting
+VERSION = resolve_version(TARGET_VERSION, None)
+version_file = write_version_file(ROOT_DIR, VERSION)
 
 # Clean previous builds
 dist_dir = ROOT_DIR / "dist"
