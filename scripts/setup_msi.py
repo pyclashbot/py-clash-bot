@@ -6,6 +6,12 @@ from cx_Freeze import Executable, setup
 ROOT_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
+from scripts.build_version import (
+    detect_version,
+    msi_product_version,
+    write_version_file,
+)
+
 PROJECT_NAME = "py-clash-bot"
 AUTHOR = "Matthew Miglio, Martin Miglio"
 URL = "https://pyclashbot.app"
@@ -20,16 +26,14 @@ UPGRADE_CODE = "{494bebef-6fc5-42e5-98c8-d0b2e339750e}"
 
 try:
     _version_idx = sys.argv.index("--target-version")
-    VERSION = sys.argv[_version_idx + 1]
+    TARGET_VERSION = sys.argv[_version_idx + 1]
     del sys.argv[_version_idx : _version_idx + 2]
 except (ValueError, IndexError):
-    VERSION = "v0.0.0"
+    TARGET_VERSION = None
 
-version_file = ROOT_DIR / "pyclashbot" / "__version__"
-if not version_file.exists():
-    version_file.touch()
-with version_file.open("w", encoding="utf-8") as f:
-    f.write(VERSION)
+VERSION = detect_version(ROOT_DIR, TARGET_VERSION)
+MSI_PRODUCT_VERSION = msi_product_version(VERSION)
+version_file = write_version_file(ROOT_DIR, VERSION)
 
 
 build_exe_options = {
@@ -38,7 +42,7 @@ build_exe_options = {
     "include_files": [
         ROOT_DIR / "assets" / "pixel-pycb.ico",
         ROOT_DIR / "pyclashbot" / "detection" / "reference_images",
-        ROOT_DIR / "pyclashbot" / "__version__",
+        version_file,
     ],
     "include_msvcr": True,
 }
@@ -50,7 +54,9 @@ bdist_msi_options = {
     "product_name": PROJECT_NAME,
     # cx-freeze 8.4+ removed bdist_msi's target_version, so without these the
     # filename/ProductVersion fall back to pyproject's v0.0.0 placeholder.
-    "product_version": VERSION,
+    # ProductVersion must be numeric (MSI major.minor.build); tagged releases
+    # map to packaging's base_version exactly as before.
+    "product_version": MSI_PRODUCT_VERSION,
     "output_name": f"pyclashbot-{VERSION}-win64.msi",
     # Per-user install: no admin prompt for the file copy, and the install
     # lands next to other per-user apps. Note that the executable is still
