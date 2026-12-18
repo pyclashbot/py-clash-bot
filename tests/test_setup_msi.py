@@ -1,5 +1,3 @@
-"""Offline tests for MSI ProductVersion mapping."""
-
 from __future__ import annotations
 
 import pytest

@@ -1,5 +1,3 @@
-"""Offline tests for build-version derivation."""
-
 from __future__ import annotations
 
 import pytest

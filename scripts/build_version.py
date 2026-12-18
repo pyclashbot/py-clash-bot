@@ -1,5 +1,3 @@
-"""Derive the app version for tagged releases and SHA-stamped dev builds."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ def _short_sha(sha: str) -> str:
 
 
 def resolve_version(target_version: str | None, sha: str | None) -> str:
-    """Return target_version verbatim, else v0.0.0+g<sha>, else v0.0.0."""
     if target_version:
         return target_version
     if sha:
@@ -32,7 +29,6 @@ def resolve_version(target_version: str | None, sha: str | None) -> str:
 
 
 def write_version_file(root: Path, version: str) -> Path:
-    """Write the build version read at runtime by ``pyclashbot.utils.versioning``."""
     path = root / "pyclashbot" / "__version__"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(version, encoding="utf-8")
@@ -40,7 +36,7 @@ def write_version_file(root: Path, version: str) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Resolve app build versions.")
     parser.add_argument(
         "--target-version",
         default=None,

@@ -24,18 +24,9 @@ UPGRADE_CODE = "{494bebef-6fc5-42e5-98c8-d0b2e339750e}"
 
 
 def msi_product_version(version: str) -> str:
-    """Map an app/build version to a valid Windows Installer ProductVersion.
-
-    cx_Freeze 8.6.4 bdist_msi finalizes this with
-    ``Version(product_version).base_version``, and Windows Installer requires
-    ``major.minor.build`` with major/minor <= 255 and build <= 65535 (a fourth
-    field is ignored). Tagged releases therefore map to packaging's
-    base_version exactly as before (v3.4.0rc2 -> 3.4.0). Dev versions are
-    ``v0.0.0+g<sha>`` with at least 6 hex digits after ``g``; the first 6 hex
-    digits encode ``0.<top 8 bits>.<low 16 bits>``. Only 24 bits fit while
-    keeping major at 0 (so dev builds sort below releases in the upgrade
-    table), so two SHAs sharing a 6-hex prefix share a ProductVersion; the
-    full 8-char SHA remains in the app version and filenames.
+    """MSI needs major.minor.build (<=255/<=255/<=65535); cx_Freeze also applies
+    Version(...).base_version. Dev v0.0.0+g<sha> (>=6 hex): first 6 hex digits
+    -> 0.<top8>.<low16> (24 bits; full SHA stays in app version/filenames).
     """
     parsed = Version(version)
     local = parsed.local or ""
