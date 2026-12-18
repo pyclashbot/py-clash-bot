@@ -98,7 +98,9 @@ if dmg_contents.exists():
 dmg_contents.mkdir()
 
 # Copy .app and create Applications symlink
-shutil.copytree(app_path, dmg_contents / f"{PROJECT_NAME}.app")
+# Preserve PyInstaller's internal symlinks; dereferencing them duplicates
+# most of the bundle (hundreds of MB) inside the app copied into the DMG.
+shutil.copytree(app_path, dmg_contents / f"{PROJECT_NAME}.app", symlinks=True)
 (dmg_contents / "Applications").symlink_to("/Applications")
 
 # Create DMG using hdiutil
