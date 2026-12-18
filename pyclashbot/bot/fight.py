@@ -262,10 +262,7 @@ def play_random_available_card(emulator, logger, recording_flag: bool, elapsed_s
     left, top, right, bottom = PLAYABLE_PLAY_REGION_LTRB
     play_coord = (random.randint(left, right), random.randint(top, bottom))
 
-    emulator.click(HAND_CARDS_COORDS[card_index][0], HAND_CARDS_COORDS[card_index][1])
-    time.sleep(0.1)
-    emulator.click(play_coord[0], play_coord[1])
-    time.sleep(0.1)
+    emulator.play_card(HAND_CARDS_COORDS[card_index], play_coord)
 
     if recording_flag:
         # Card identity isn't computed for random plays; home re-derives it from pixels.
@@ -508,20 +505,17 @@ def play_a_card(emulator, logger, recording_flag: bool, battle_strategy: "Battle
         f"Calculated play for: {card_id} at {play_coord} ({play_coord_calculation_time_taken}s)",
     )
 
-    # click the card index
+    # select the card and place it (one call: the gap is inside play_card)
     click_and_play_card_start_time = time.time()
     if None in [HAND_CARDS_COORDS, card_index]:
         logger.change_status("Non-fatal error: card index is None")
         return False
 
-    emulator.click(HAND_CARDS_COORDS[card_index][0], HAND_CARDS_COORDS[card_index][1])
-
-    # click the play coord
     if play_coord is None:
         logger.change_status("Non-fatal error: play coordinates are None")
         return False
 
-    emulator.click(play_coord[0], play_coord[1])
+    emulator.play_card(HAND_CARDS_COORDS[card_index], play_coord)
     click_and_play_card_time_taken = str(time.time() - click_and_play_card_start_time)[:3]
     if recording_flag:
         log_play(card_index, play_coord[0], play_coord[1], battle_strategy.get_elapsed_time())
