@@ -9,10 +9,8 @@ from contextlib import suppress
 from os.path import normpath
 from subprocess import TimeoutExpired
 
-from pyclashbot.bot.coords import CLAN_VOYAGE_CLOSE_BUTTON_COORDS
-from pyclashbot.bot.state_detect import check_if_on_clan_voyage, check_if_on_clash_main_menu
 from pyclashbot.emulators.adb_base import AdbBasedController
-from pyclashbot.emulators.base import CLASH_ROYALE_PACKAGE, EmulatorNotReadyError, ReadyCheck
+from pyclashbot.emulators.base import CLASH_ROYALE_PACKAGE, EmulatorNotReadyError
 from pyclashbot.utils.platform import Platform, is_macos
 from pyclashbot.utils.subprocess import run as run_command
 
@@ -601,8 +599,7 @@ class BlueStacksEmulatorController(AdbBasedController):
                 # The kill didn't complete in time; callers re-check liveness on a deadline.
                 self.logger.log(f"[Bluestacks 5] taskkill timed out for '{title}'")
 
-    def restart(self, *, ready: ReadyCheck | None = None) -> bool:
-        # ready is accepted for the base contract; this backend owns its VM/menu wait.
+    def restart(self) -> bool:
         start_ts = time.time()
         self.logger.change_status("Starting BlueStacks 5 emulator restart process...")
 
@@ -652,27 +649,11 @@ class BlueStacksEmulatorController(AdbBasedController):
         self.logger.change_status("Launching Clash Royale...")
         self.start_app(clash_pkg)
 
-        time.sleep(5)
+        time.sleep(5)  # Let the app settle; the bot waits for the main menu.
 
-        # Wait for main menu
-        self.logger.change_status("Waiting for Clash Royale main menu...")
-        deadline = time.time() + 240
-        while time.time() < deadline:
-            if check_if_on_clash_main_menu(self):
-                self.logger.change_status("Clash Royale main menu detected")
-                dur = f"{time.time() - start_ts:.1f}s"
-                self.logger.log(f"BlueStacks 5 restart completed in {dur}")
-                return True
-            # handle the clan voyage popup that can block the main menu at launch
-            if check_if_on_clan_voyage(self):
-                self.logger.change_status("Closing clan voyage page")
-                self.click(*CLAN_VOYAGE_CLOSE_BUTTON_COORDS)
-                time.sleep(2)
-                continue
-            self.click(35, 405)  # Use inherited click
-
-        self.logger.change_status("Timeout waiting for Clash Royale main menu")
-        raise EmulatorNotReadyError("BlueStacks 5 restart() timed out waiting for the Clash Royale main menu")
+        dur = f"{time.time() - start_ts:.1f}s"
+        self.logger.log(f"BlueStacks 5 restart completed in {dur}")
+        return True
 
 
 if __name__ == "__main__":

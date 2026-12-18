@@ -14,13 +14,10 @@ import numpy as np
 import psutil
 from pymemuc import PyMemuc, PyMemucError, VMInfo
 
-from pyclashbot.bot.coords import CLAN_VOYAGE_CLOSE_BUTTON_COORDS
-from pyclashbot.bot.state_detect import check_if_on_clan_voyage, check_if_on_clash_main_menu
 from pyclashbot.emulators.base import (
     CLASH_ROYALE_PACKAGE,
     BaseEmulatorController,
     EmulatorNotReadyError,
-    ReadyCheck,
 )
 from pyclashbot.utils.platform import Platform
 
@@ -1026,13 +1023,12 @@ class MemuEmulatorController(BaseEmulatorController):
 
         return True
 
-    def restart(self, *, ready: ReadyCheck | None = None) -> bool:
+    def restart(self) -> bool:
         """Restart the emulator with full configuration and app startup sequence.
 
-        Returns True once Clash Royale is on the main menu; raises
-        EmulatorNotReadyError on any not-ready failure (never returns False).
-        The optional ``ready`` predicate is ignored here: this backend owns its
-        full VM boot + menu wait.
+        Returns True once Clash Royale has been launched; the bot waits for the
+        main menu after restart. Raises EmulatorNotReadyError on any not-ready
+        failure (never returns False).
         """
         debug_restart = DEBUG_CONFIGURATION.get("restart", False)
         debug_vm_ops = DEBUG_CONFIGURATION.get("vm_operations", False)
@@ -1261,102 +1257,25 @@ class MemuEmulatorController(BaseEmulatorController):
                 self.logger.log(f"[RESTART] Clash start attempt duration: {clash_start_end - clash_start_time:.3f}s")
             raise EmulatorNotReadyError(f"MEmu restart() failed to start Clash Royale: {e}") from e
 
-        # Step 7: Wait for Clash main menu with extreme verbosity
+        # Step 7: Let Clash settle after launch; the bot waits for the main menu.
         if debug_restart or debug_clash:
             self.logger.log("[RESTART] =====================================================")
-            self.logger.log("[RESTART] STEP 7: WAITING FOR CLASH ROYALE MAIN MENU")
+            self.logger.log("[RESTART] STEP 7: SETTLING AFTER CLASH ROYALE LAUNCH")
             self.logger.log("[RESTART] =====================================================")
 
-        self.logger.change_status("Waiting for Clash Royale main menu...")
+        if debug_clash:
+            self.logger.log("[RESTART] Waiting 12 seconds for Clash Royale to settle after launch...")
+        time.sleep(12)  # Initial settle after launch
+
+        total_elapsed = str(time.time() - start_time)[:5]
+        self.logger.log(f"Emulator restart completed in {total_elapsed}s")
+
         if debug_restart:
-            self.logger.log("[RESTART] Logger status updated to: 'Waiting for Clash Royale main menu...'")
+            self.logger.log("[RESTART] =====================================================")
+            self.logger.log("[RESTART] RESTART SEQUENCE COMPLETED SUCCESSFULLY")
+            self.logger.log("[RESTART] =====================================================")
 
-        clash_main_wait_start_time = time.time()
-        clash_main_wait_timeout = 240  # seconds
-
-        if debug_clash:
-            self.logger.log("[RESTART] Wait parameters:")
-            self.logger.log(f"[RESTART]   wait_start_time: {clash_main_wait_start_time}")
-            self.logger.log(f"[RESTART]   wait_timeout: {clash_main_wait_timeout}s")
-            self.logger.log(f"[RESTART]   wait_end_time: {clash_main_wait_start_time + clash_main_wait_timeout}")
-            self.logger.log("[RESTART] Initial 12-second wait before checking main menu...")
-
-        time.sleep(12)  # Initial wait
-
-        if debug_clash:
-            self.logger.log("[RESTART] Initial wait complete, starting main menu detection loop...")
-
-        loop_iteration = 0
-        while time.time() - clash_main_wait_start_time < clash_main_wait_timeout:
-            loop_iteration += 1
-            current_time = time.time()
-            elapsed_wait = current_time - clash_main_wait_start_time
-            remaining_time = clash_main_wait_timeout - elapsed_wait
-
-            if debug_clash:
-                self.logger.log(f"[RESTART] Main menu wait loop iteration {loop_iteration}")
-                self.logger.log(f"[RESTART]   Current time: {current_time}")
-                self.logger.log(f"[RESTART]   Elapsed wait: {elapsed_wait:.1f}s")
-                self.logger.log(f"[RESTART]   Remaining time: {remaining_time:.1f}s")
-                self.logger.log("[RESTART] Checking if on Clash main menu...")
-
-            menu_check_start = time.time()
-            if check_if_on_clash_main_menu(self):
-                menu_check_end = time.time()
-                total_elapsed = str(time.time() - start_time)[:5]
-
-                if debug_clash:
-                    self.logger.log("[RESTART] ✓ CLASH MAIN MENU DETECTED!")
-                    self.logger.log(f"[RESTART] Menu check duration: {menu_check_end - menu_check_start:.3f}s")
-                    self.logger.log(f"[RESTART] Total wait time: {elapsed_wait:.1f}s")
-                    self.logger.log(f"[RESTART] Total restart time: {total_elapsed}s")
-
-                self.logger.change_status("Clash Royale main menu detected")
-                self.logger.log(f"Emulator restart completed in {total_elapsed}s")
-
-                if debug_restart:
-                    self.logger.log("[RESTART] =====================================================")
-                    self.logger.log("[RESTART] RESTART SEQUENCE COMPLETED SUCCESSFULLY")
-                    self.logger.log("[RESTART] =====================================================")
-
-                return True
-
-            menu_check_end = time.time()
-            if debug_clash:
-                self.logger.log(
-                    f"[RESTART] Main menu not detected (check took {menu_check_end - menu_check_start:.3f}s)"
-                )
-                self.logger.log("[RESTART] Clicking deadspace at (5, 350) to handle popups...")
-
-            # handle the clan voyage popup that can block the main menu at launch
-            if check_if_on_clan_voyage(self):
-                self.logger.log("[RESTART] Clan voyage page detected — closing it")
-                self.click(*CLAN_VOYAGE_CLOSE_BUTTON_COORDS)
-                time.sleep(2)
-                continue
-
-            # Click deadspace to handle any popups
-            click_start = time.time()
-            self.click(35, 405)
-            click_end = time.time()
-
-            if debug_clash:
-                self.logger.log(f"[RESTART] Deadspace click completed ({click_end - click_start:.3f}s)")
-                self.logger.log("[RESTART] Sleeping for 1 second before next iteration...")
-
-            time.sleep(1)
-
-        # Timeout waiting for main menu
-        final_elapsed_wait = time.time() - clash_main_wait_start_time
-        if debug_restart or debug_clash:
-            self.logger.log("[RESTART] ✗ TIMEOUT WAITING FOR CLASH MAIN MENU")
-            self.logger.log(f"[RESTART] Total wait time: {final_elapsed_wait:.1f}s")
-            self.logger.log(f"[RESTART] Timeout threshold: {clash_main_wait_timeout}s")
-            self.logger.log(f"[RESTART] Loop iterations: {loop_iteration}")
-            self.logger.log("[RESTART] RAISING DUE TO MAIN-MENU TIMEOUT")
-
-        self.logger.change_status("Timeout waiting for Clash Royale main menu")
-        raise EmulatorNotReadyError("MEmu restart() timed out waiting for the Clash Royale main menu")
+        return True
 
     def start(self):
         self.pmc.start_vm(vm_index=self.vm_index)

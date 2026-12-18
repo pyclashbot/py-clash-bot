@@ -221,6 +221,13 @@ def wait_for_clash_main_menu(
     return True
 
 
+def restart_emulator_to_main_menu(emulator, logger: Logger) -> None:
+    """Restart the emulator, then wait for the Clash Royale main menu."""
+    emulator.restart()
+    if not wait_for_clash_main_menu(emulator, logger):
+        raise EmulatorNotReadyError("timed out waiting for the Clash Royale main menu after restart")
+
+
 def get_to_card_page_from_clash_main(
     emulator,
     logger: Logger,

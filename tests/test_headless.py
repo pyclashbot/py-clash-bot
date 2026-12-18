@@ -58,10 +58,16 @@ def test_worker_passes_adb_settings(monkeypatch: pytest.MonkeyPatch, emulator_ty
         def __init__(self, **kwargs: object) -> None:
             captured.update(kwargs)
 
-        def restart(self, *, ready=None) -> bool:
+        def restart(self) -> bool:
             return True
 
+    restarted: list[object] = []
     monkeypatch.setattr(worker_module, "get_emulator_registry", lambda: {emulator_type: _FakeController})
+    monkeypatch.setattr(
+        worker_module,
+        "restart_emulator_to_main_menu",
+        lambda emu, _logger: restarted.append(emu),
+    )
     jobs = build_jobs(
         parse_args(
             [
@@ -79,7 +85,9 @@ def test_worker_passes_adb_settings(monkeypatch: pytest.MonkeyPatch, emulator_ty
     worker = worker_module.WorkerProcess(jobs, None, None, "unused.log")  # ty: ignore[invalid-argument-type]
     logger = object()
 
-    assert worker._setup_emulator(jobs, logger) is not None  # ty: ignore[invalid-argument-type]
+    emu = worker._setup_emulator(jobs, logger)  # ty: ignore[invalid-argument-type]
+    assert emu is not None
+    assert restarted == [emu]
     assert captured.pop("logger") is logger
     assert captured == {"device_serial": serial, "adb_path": "/tmp/adb", "adb_server_port": 5038}
 

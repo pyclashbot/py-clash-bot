@@ -125,11 +125,9 @@ class _FakeFacade:
 def _controller(
     monkeypatch: pytest.MonkeyPatch,
     facade: _FakeFacade | None = None,
-    *,
-    ready_timeout: float = emuctl_adapter.DEFAULT_READY_TIMEOUT_SECONDS,
 ) -> tuple[emuctl_adapter.EmuctlController, _FakeFacade]:
     fake = facade if facade is not None else _FakeFacade()
-    controller = emuctl_adapter.EmuctlController(_RecordingLogger(), facade=fake, ready_timeout=ready_timeout)
+    controller = emuctl_adapter.EmuctlController(_RecordingLogger(), facade=fake)
     return controller, fake
 
 
@@ -198,27 +196,17 @@ def test_swipe_key_text_and_install_map(monkeypatch: pytest.MonkeyPatch) -> None
 # ── restart ───────────────────────────────────────────────────────────────────
 
 
-def test_restart_launches_clash_and_returns_on_main_menu(monkeypatch: pytest.MonkeyPatch) -> None:
-    controller, facade = _controller(monkeypatch)
-
-    assert controller.restart(ready=lambda _emulator: True) is True
-    assert ("start_app", CLASH_ROYALE_PACKAGE) in facade.calls
-
-
-def test_restart_without_ready_falls_back_to_transport_liveness(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_restart_launches_clash_and_returns_true(monkeypatch: pytest.MonkeyPatch) -> None:
     controller, facade = _controller(monkeypatch)
 
     assert controller.restart() is True
     assert ("start_app", CLASH_ROYALE_PACKAGE) in facade.calls
 
 
-def test_restart_timeout_raises_bot_not_ready(monkeypatch: pytest.MonkeyPatch) -> None:
-    controller, facade = _controller(monkeypatch, ready_timeout=0)
+def test_restart_does_not_wait_for_transport_or_main_menu(monkeypatch: pytest.MonkeyPatch) -> None:
+    controller, facade = _controller(monkeypatch, _FakeFacade(reachable=False))
 
-    with pytest.raises(EmulatorNotReadyError) as excinfo:
-        controller.restart(ready=lambda _emulator: False)
-
-    assert type(excinfo.value) is EmulatorNotReadyError  # the bot's class, not emuctl's
+    assert controller.restart() is True
     assert ("start_app", CLASH_ROYALE_PACKAGE) in facade.calls
 
 
@@ -380,14 +368,13 @@ def test_real_facade_against_fake_adb_shim(tmp_path: Path) -> None:
         _RecordingLogger(),
         device_serial="127.0.0.1:5555",
         adb_path=str(shim),
-        ready_timeout=5.0,
     )
 
     try:
         image = controller.screenshot()
         assert image.shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
         assert image[0, 0].tolist() == [10, 20, 30]
-        assert controller.restart(ready=lambda _emulator: True) is True
+        assert controller.restart() is True
 
         lines = adb_log.read_text(encoding="utf-8").splitlines()
         force_stop = lines.index(f"shell am force-stop {CLASH_ROYALE_PACKAGE}")
