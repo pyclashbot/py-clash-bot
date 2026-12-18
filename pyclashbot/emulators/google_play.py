@@ -7,10 +7,8 @@ from os.path import normpath
 
 import psutil
 
-from pyclashbot.bot.coords import CLAN_VOYAGE_CLOSE_BUTTON_COORDS
-from pyclashbot.bot.state_detect import check_if_on_clan_voyage, check_if_on_clash_main_menu
 from pyclashbot.emulators.adb_base import AdbBasedController
-from pyclashbot.emulators.base import CLASH_ROYALE_PACKAGE, EmulatorNotReadyError, ReadyCheck
+from pyclashbot.emulators.base import CLASH_ROYALE_PACKAGE, EmulatorNotReadyError
 from pyclashbot.utils.platform import Platform
 from pyclashbot.utils.subprocess import run as run_command
 
@@ -340,8 +338,7 @@ class GooglePlayEmulatorController(AdbBasedController):
     def _set_screen_size(self, width, height):
         self.adb(f"shell wm size {width}x{height}")
 
-    def restart(self, *, ready: ReadyCheck | None = None) -> bool:
-        # ready is accepted for the base contract; this backend owns its VM/menu wait.
+    def restart(self) -> bool:
         restart_start_time = time.time()
 
         self.logger.change_status("Starting Google Play emulator restart process...")
@@ -405,33 +402,8 @@ class GooglePlayEmulatorController(AdbBasedController):
             self.start_app(clash_royale_name)
             time.sleep(1)
 
-        # wait for clash main to appear
-        self.logger.change_status("Waiting for Clash Royale main menu to load...")
-        print("Waiting for CR main menu")
-        clash_main_wait_start_time = time.time()
-        clash_main_wait_timeout = 240  # s
+        # Let the app settle after launch; the bot waits for the main menu.
         time.sleep(12)
-        while 1:
-            if time.time() - clash_main_wait_start_time > clash_main_wait_timeout:
-                self.logger.change_status("Timeout waiting for Clash Royale main menu")
-                self.logger.log("[!] Fatal error: Timeout reached while waiting for clash main menu to appear.")
-                raise EmulatorNotReadyError("Google Play restart() timed out waiting for the Clash Royale main menu")
-
-            # if found main in time, break
-            if check_if_on_clash_main_menu(self) is True:
-                self.logger.change_status("Clash Royale main menu detected successfully!")
-                self.logger.log("Clash Royale main menu detected")
-                break
-
-            # handle the clan voyage popup that can block the main menu at launch
-            if check_if_on_clan_voyage(self) is True:
-                self.logger.change_status("Closing clan voyage page")
-                self.click(*CLAN_VOYAGE_CLOSE_BUTTON_COORDS)
-                time.sleep(2)
-                continue
-
-            # click deadspace
-            self.click(35, 405)
 
         restart_duration = str(time.time() - restart_start_time)[:5]
         self.logger.change_status(f"Google Play emulator restart completed successfully in {restart_duration}s")

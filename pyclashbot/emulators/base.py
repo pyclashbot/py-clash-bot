@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -12,15 +11,11 @@ if TYPE_CHECKING:
 
 CLASH_ROYALE_PACKAGE = "com.supercell.clashroyale"
 
-# Optional caller-supplied readiness predicate. The bot passes its main-menu
-# detector; adapters may use it in place of their built-in readiness check.
-ReadyCheck = Callable[["BaseEmulatorController"], bool]
-
 
 class EmulatorNotReadyError(RuntimeError):
-    """The emulator can't be made ready (app missing, signed out, no main menu) —
-    raised by `restart()` instead of waiting forever. Callers either stop the bot
-    (first boot) or fold it into the bounded mid-run restart net."""
+    """The emulator can't be made ready (boot failure, app missing, or the bot's
+    main-menu wait timed out) — raised instead of waiting forever. Callers either
+    stop the bot (first boot) or fold it into the bounded mid-run restart net."""
 
 
 class BaseEmulatorController:
@@ -74,20 +69,15 @@ class BaseEmulatorController:
         """
         raise NotImplementedError
 
-    def restart(self, *, ready: ReadyCheck | None = None) -> bool:
+    def restart(self) -> bool:
         """
-        Full boot -> configure -> launch Clash -> reach main menu.
+        Full boot -> configure -> launch Clash; the caller waits for the main menu.
 
         The single boot primitive, called explicitly after construction (and again
-        for mid-run recovery). One attempt: it returns True once Clash Royale is
-        left on a main menu detectable by check_if_on_clash_main_menu(self), and
-        raises EmulatorNotReadyError on any not-ready failure — it never returns
-        False.
-
-        Args:
-            ready: Optional caller-supplied readiness predicate (the bot passes
-                ``check_if_on_clash_main_menu``). Adapters should prefer it over
-                their built-in check when provided.
+        for mid-run recovery). One attempt: it returns True once Clash Royale has
+        been launched. It does not wait for the main menu — the bot calls its own
+        main-menu wait after restart. Raises EmulatorNotReadyError on any
+        boot/launch failure — it never returns False.
         """
         raise NotImplementedError
 

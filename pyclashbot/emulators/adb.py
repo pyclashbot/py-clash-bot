@@ -2,10 +2,8 @@ import re
 import subprocess
 import time
 
-from pyclashbot.bot.coords import CLAN_VOYAGE_CLOSE_BUTTON_COORDS
-from pyclashbot.bot.state_detect import check_if_on_clan_voyage, check_if_on_clash_main_menu
 from pyclashbot.emulators.adb_base import AdbBasedController, validate_device_serial
-from pyclashbot.emulators.base import CLASH_ROYALE_PACKAGE, EmulatorNotReadyError, ReadyCheck
+from pyclashbot.emulators.base import CLASH_ROYALE_PACKAGE
 from pyclashbot.utils.platform import Platform
 from pyclashbot.utils.subprocess import run as run_command
 
@@ -293,25 +291,17 @@ class AdbController(AdbBasedController):
 
     ## Implemented Methods ##
 
-    def restart(self, *, ready: ReadyCheck | None = None) -> bool:
+    def restart(self) -> bool:
         """
-        Restarts the Clash Royale app to ensure a clean state.
-        This method will:
-        1. Force-stop the app.
-        2. Start the app (using the base class method).
-        3. Wait for the main menu to appear.
-        Returns True once the main menu is reached; raises EmulatorNotReadyError
-        if Clash isn't installed or the main menu never appears.
+        Restarts the Clash Royale app: force-stop, launch, then return after a short settle.
 
-        Args:
-            ready: Optional caller-supplied readiness predicate; defaults to the
-                built-in main-menu detector.
+        Waiting for the main menu is the bot's job (nav.restart_emulator_to_main_menu).
+        Raises EmulatorNotReadyError if Clash Royale isn't installed.
         """
         start_ts = time.time()
         self.logger.change_status("Restarting Clash Royale on device...")
 
         clash_pkg = CLASH_ROYALE_PACKAGE
-        is_ready = ready if ready is not None else check_if_on_clash_main_menu
 
         # 1. Force stop the app
         self.logger.change_status(f"Force-stopping {clash_pkg}...")
@@ -325,26 +315,6 @@ class AdbController(AdbBasedController):
 
         time.sleep(5)  # Give the app some time to load initially
 
-        # 3. Wait for main menu
-        self.logger.change_status("Waiting for Clash Royale main menu...")
-        deadline = time.time() + 240  # 4-minute timeout
-        while time.time() < deadline:
-            if is_ready(self):
-                self.logger.change_status("Clash Royale main menu detected.")
-                dur = f"{time.time() - start_ts:.1f}s"
-                self.logger.log(f"App restart completed in {dur}")
-                return True
-
-            # handle the clan voyage popup that can block the main menu at launch
-            if check_if_on_clan_voyage(self):
-                self.logger.change_status("Closing clan voyage page")
-                self.click(*CLAN_VOYAGE_CLOSE_BUTTON_COORDS)
-                time.sleep(2)
-                continue
-
-            # Click in a safe area to dismiss potential pop-ups
-            self.click(35, 405)
-            time.sleep(2)
-
-        self.logger.change_status("Timeout waiting for Clash Royale main menu. Please check the device.")
-        raise EmulatorNotReadyError("ADB device restart() timed out waiting for the Clash Royale main menu")
+        dur = f"{time.time() - start_ts:.1f}s"
+        self.logger.log(f"App restart completed in {dur}")
+        return True

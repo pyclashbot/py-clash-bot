@@ -25,6 +25,7 @@ from pyclashbot.bot.coords import (
     CLAN_CHAT_TO_SOCIAL_COORD,
     CLAN_VOYAGE_CLOSE_BUTTON_COORDS,
     CLAN_WAR_FINAL_RESULTS_POPUP_OK_BUTTON,
+    CLASH_MAIN_MODE_PANEL_DEADSPACE_COORD,
     CLASH_MAIN_OPTIONS_BURGER_BUTTON,
     DECK_TABS_REGION,
     DECKS_PAGE_BUTTON_COORDS,
@@ -202,6 +203,10 @@ def wait_for_clash_main_menu(
 
         # click deadspace
         if deadspace_click and random.randint(0, 1) == 0:
+            # The frame can reach the main menu between the loop-top check and
+            # this tap; a deadspace tap on the live menu can hit a promo widget.
+            if check_if_on_clash_main_menu(emulator):
+                break
             emulator.click(
                 CLASH_MAIN_MENU_DEADSPACE_COORD[0],
                 CLASH_MAIN_MENU_DEADSPACE_COORD[1],
@@ -214,6 +219,13 @@ def wait_for_clash_main_menu(
         return False
 
     return True
+
+
+def restart_emulator_to_main_menu(emulator, logger: Logger) -> None:
+    """Restart the emulator, then wait for the Clash Royale main menu."""
+    emulator.restart()
+    if not wait_for_clash_main_menu(emulator, logger):
+        raise EmulatorNotReadyError("timed out waiting for the Clash Royale main menu after restart")
 
 
 def get_to_card_page_from_clash_main(
@@ -429,7 +441,10 @@ def select_mode(emulator, mode: str, logger: Logger | None = None):
             # selection panel closes and the main menu is active again so
             # subsequent actions (like pressing Start) work reliably.
             try:
-                emulator.click(CLASH_MAIN_MENU_DEADSPACE_COORD[0], CLASH_MAIN_MENU_DEADSPACE_COORD[1])
+                emulator.click(
+                    CLASH_MAIN_MODE_PANEL_DEADSPACE_COORD[0],
+                    CLASH_MAIN_MODE_PANEL_DEADSPACE_COORD[1],
+                )
             except EmulatorNotReadyError:
                 # A wedged adb is not a click that missed -- let it escalate to the
                 # worker's restart net instead of pretending the click landed.
@@ -685,6 +700,8 @@ def get_to_main_after_fight(emulator, logger):
                 continue
 
         time.sleep(1)
+        if check_if_on_clash_main_menu(emulator):
+            continue
         emulator.click(CLASH_MAIN_MENU_DEADSPACE_COORD[0], CLASH_MAIN_MENU_DEADSPACE_COORD[1])
 
     return False

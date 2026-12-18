@@ -4,7 +4,7 @@ from multiprocessing import Process, Queue
 from multiprocessing.synchronize import Event
 from typing import Any, Protocol
 
-from pyclashbot.bot.state_detect import check_if_on_clash_main_menu
+from pyclashbot.bot.nav import restart_emulator_to_main_menu
 from pyclashbot.bot.states import StateHistory, StateOrder, state_tree
 from pyclashbot.emulators import EmulatorType, get_emulator_registry
 from pyclashbot.emulators.base import EmulatorNotReadyError
@@ -97,9 +97,10 @@ class WorkerProcess(Process):
             else:
                 return None
 
-            # Construction is cheap; restart() boots the emulator and launches Clash.
-            # First-boot failure stops the bot — there is no setup retry.
-            emu.restart(ready=check_if_on_clash_main_menu)
+            # Construction is cheap; restart() boots the emulator and launches Clash,
+            # then the bot waits for the main menu. First-boot failure stops the bot —
+            # there is no setup retry.
+            restart_emulator_to_main_menu(emu, logger)
             return emu
 
         except EmulatorNotReadyError as e:

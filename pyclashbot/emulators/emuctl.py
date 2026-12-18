@@ -14,13 +14,11 @@ the adapter tests inject a fake facade. emuctl is a pre-release git dependency
 source repository.
 
 The adapter does not call emuctl's BOOT-gated ``restart()``. App restart here is
-``start_app`` plus a bounded caller-supplied readiness predicate (falling back to
-transport liveness).
+just ``start_app``; the bot waits for the main menu after restart.
 """
 
 from __future__ import annotations
 
-import time
 from typing import TYPE_CHECKING, Any, Protocol
 
 import cv2
@@ -31,7 +29,6 @@ from pyclashbot.emulators.base import (
     CLASH_ROYALE_PACKAGE,
     BaseEmulatorController,
     EmulatorNotReadyError,
-    ReadyCheck,
 )
 from pyclashbot.utils.platform import Platform
 
@@ -41,7 +38,6 @@ if TYPE_CHECKING:
     from pyclashbot.utils.logger import Logger
 
 DEFAULT_ADB_SERIAL = "127.0.0.1:5555"
-DEFAULT_READY_TIMEOUT_SECONDS = 240.0
 REQUIRED_WIDTH = 419
 REQUIRED_HEIGHT = 633
 REQUIRED_DENSITY = 160
@@ -111,8 +107,8 @@ class EmuctlController(BaseEmulatorController):
 
     Subclasses ``BaseEmulatorController`` directly: emuctl owns the ADB transport,
     so none of ``AdbBasedController``'s mechanics apply. Construction is cheap
-    discovery/connect plus the display-geometry gate; ``restart()`` is the boot
-    primitive and leaves Clash on a detectable main menu.
+    discovery/connect plus the display-geometry gate; ``restart()`` launches
+    Clash and the bot waits for the main menu.
     """
 
     supported_platforms = [Platform.WINDOWS, Platform.MACOS, Platform.LINUX]
@@ -134,11 +130,9 @@ class EmuctlController(BaseEmulatorController):
         facade: _Facade | None = None,
         adb_path: str | None = None,
         adb_server_port: int | None = None,
-        ready_timeout: float = DEFAULT_READY_TIMEOUT_SECONDS,
     ) -> None:
         self.logger = logger
         self._auto_stop_on_del = False
-        self._ready_timeout = ready_timeout
         self._stopped = False
         self._frame_size_checked = False
 
@@ -178,26 +172,11 @@ class EmuctlController(BaseEmulatorController):
         """The container/emulator lifecycle stays with docker compose."""
         self.logger.log("Start is not supported by the emuctl adb backend; manage the device externally.")
 
-    def restart(self, *, ready: ReadyCheck | None = None) -> bool:
-        """Launch Clash and wait for readiness."""
-        start = time.monotonic()
+    def restart(self) -> bool:
+        """Launch Clash; the bot waits for the main menu after restart."""
         self.logger.change_status("Launching Clash Royale via emuctl...")
         self.start_app(CLASH_ROYALE_PACKAGE)
-
-        is_ready = ready if ready is not None else self._transport_ready
-        deadline = start + self._ready_timeout
-        while time.monotonic() < deadline:
-            if is_ready(self):
-                self.logger.change_status("Clash Royale is ready.")
-                self.logger.log(f"emuctl restart completed in {time.monotonic() - start:.1f}s")
-                return True
-            time.sleep(2)
-
-        raise EmulatorNotReadyError("emuctl restart() timed out waiting for the Clash Royale main menu")
-
-    def _transport_ready(self, _emulator: BaseEmulatorController) -> bool:
-        """Cheap default readiness: the adb transport answers a probe."""
-        return self.is_reachable()[0]
+        return True
 
     def abort(self) -> None:
         """Release the facade after a failed setup."""

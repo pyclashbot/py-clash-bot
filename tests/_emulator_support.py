@@ -96,15 +96,15 @@ def resolve_serial(cli_opt: str | None, cache: dict) -> tuple[str | None, bool]:
 
 
 def attach_emulator(cli_alias: str, logger: Logger, device_serial: str | None = None):
-    """Construct the controller for `cli_alias`, boot it via restart(), and return it
-    (or None, printing why).
+    """Construct the controller for `cli_alias`, boot it via restart(), wait for
+    the bot's main-menu check, and return it (or None, printing why).
 
-    Construction is cheap discovery/config; restart() does the booting (VM start +
-    Clash launch + main-menu wait). A not-ready emulator raises EmulatorNotReadyError
-    from either step — that re-raises so the fixture can report it. Passes
-    device_serial only when the controller's __init__ accepts it.
+    Construction is cheap discovery/config; restart() does the boot/launch and the
+    bot helper waits for the main menu. A not-ready emulator raises
+    EmulatorNotReadyError from either step — that re-raises so the fixture can
+    report it. Passes device_serial only when the controller's __init__ accepts it.
     """
-    from pyclashbot.bot.state_detect import check_if_on_clash_main_menu
+    from pyclashbot.bot.nav import restart_emulator_to_main_menu
     from pyclashbot.emulators import EmulatorType, get_emulator_registry
 
     registry = get_emulator_registry()
@@ -135,7 +135,7 @@ def attach_emulator(cli_alias: str, logger: Logger, device_serial: str | None = 
 
     try:
         emu = cls(logger, **kwargs)
-        emu.restart(ready=check_if_on_clash_main_menu)
+        restart_emulator_to_main_menu(emu, logger)
         return emu
     except EmulatorNotReadyError:
         raise  # a real "not set up" signal — let the fixture report it, don't mask as None

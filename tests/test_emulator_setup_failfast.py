@@ -23,7 +23,7 @@ class _FakeNotReadyController:
         type(self).constructed += 1
         self.logger = logger
 
-    def restart(self, *, ready=None):
+    def restart(self):
         raise EmulatorNotReadyError("fake emulator is not ready")
 
     def abort(self):
@@ -100,7 +100,7 @@ def test_setup_failure_aborts_for_any_backend(monkeypatch, emulator_type):
         def __init__(self, **kwargs):
             pass
 
-        def restart(self, *, ready=None):
+        def restart(self):
             raise EmulatorNotReadyError("fake emulator is not ready")
 
         def abort(self):
