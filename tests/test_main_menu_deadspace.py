@@ -12,6 +12,7 @@ import pytest
 
 from pyclashbot.bot import nav
 from pyclashbot.bot.coords import CLASH_MAIN_DEADSPACE_COORD
+from pyclashbot.utils.logger import Logger
 
 # Safe background region on the current live 419x633 main menu, measured by
 # proportion from the 1156x1742 live screenshot: below "New Season!", right of
@@ -38,11 +39,16 @@ class _ClickRecordingEmulator:
         self.clicks.append((x_coord, y_coord))
 
 
-class _NopLogger:
-    def change_status(self, *args: object, **kwargs: object) -> None:
-        pass
+class _NopLogger(Logger):
+    """Logger subclass that swallows status/log output for offline tests."""
 
-    def log(self, *args: object, **kwargs: object) -> None:
+    def __init__(self) -> None:
+        super().__init__(stats=None, timed=False)
+
+    def change_status(self, status: str) -> None:
+        self.current_status = status
+
+    def log(self, message: str) -> None:
         pass
 
 
