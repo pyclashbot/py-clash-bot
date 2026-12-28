@@ -50,3 +50,15 @@ def test_real_battle_is_still_detected() -> None:
 
     assert check_if_on_clash_main_menu(emulator) is False
     assert check_if_in_battle(emulator) is True
+
+
+def test_battle_with_white_x_on_emote_button() -> None:
+    frame = _load_bgr("card_hand_bgr_regression.png")
+    assert check_if_in_battle(_BgrEmulator(frame)) is True
+
+
+def test_purple_button_without_white_x_is_not_enough() -> None:
+    frame = _load_bgr("card_hand_bgr_regression.png")
+    # Cover the X with the button's own background color.
+    frame[527:545, 55:75] = frame[528, 49]
+    assert check_if_in_battle(_BgrEmulator(frame)) is False

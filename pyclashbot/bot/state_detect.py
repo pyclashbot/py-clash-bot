@@ -13,6 +13,7 @@ import numpy
 
 from pyclashbot.bot.coords import (
     BATTLE_DECK_WIDGET_REGION,
+    EMOTE_CLOSE_X_SAMPLES,
     MORE_CLAN_CHAT_CARD_OPTIONS_SUBCROP,
     POST_BATTLE_BOTTOM_CROWNS_REGION,
     POST_BATTLE_TOP_CROWNS_REGION,
@@ -62,11 +63,21 @@ def check_if_in_battle(emulator, image: numpy.ndarray | None = None):
 
     def check_mode(coords: list[tuple[int, int]]) -> bool:
         pixels = [get_pixel(y, x) for y, x in coords]
+        if not is_scoreboard_purple(pixels[-1]):
+            return False
+
         # Allow one of the "bright" UI pixels to change (crowns filling, overlays,
         # small rendering differences) while still requiring the purple scoreboard.
         bright_required = max(1, len(coords) - 2)
         bright_count = sum(1 for pixel in pixels[:-1] if is_bright(pixel) or is_filled_crown(pixel))
-        return bright_count >= bright_required and is_scoreboard_purple(pixels[-1])
+        if bright_count >= bright_required:
+            return True
+
+        # The emote button can also show a white X on a dark purple background.
+        if not all(p is not None and pixel_is_equal(p, (105, 51, 98), tol=20) for p in pixels[:-1]):
+            return False
+        cross = [get_pixel(y, x) for x, y in EMOTE_CLOSE_X_SAMPLES]
+        return all(p is not None and min(p) >= 220 for p in cross)
 
     # When the emote is closed these pixels are not considered bright:
     # (533, 80) RGB=[157, 44, 44] and (532, 77) RGB=[187, 55, 55]
