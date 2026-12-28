@@ -57,6 +57,21 @@ def test_crown_score_loss_fixture() -> None:
     assert read_post_battle_crown_score(_FrameEmulator(_load_bgr("post_battle_loss.png"))) == (0, 3)
 
 
+@pytest.mark.parametrize("name", ["fresh_main_menu.png", "main_menu_live.png", "main_menu_live2.png"])
+def test_main_menu_has_no_crown_score(name: str) -> None:
+    assert read_post_battle_crown_score(_FrameEmulator(_load_bgr(name))) is None
+
+
+def test_end_fight_already_on_main_menu_uses_battle_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    logger = _logger()
+    emulator = _FrameEmulator(_load_bgr("main_menu_live.png"))
+    monkeypatch.setattr(fight, "get_to_activity_log", lambda *args, **kwargs: "good")
+    monkeypatch.setattr(fight, "check_pixels_for_win_in_battle_log", lambda _emulator: True)
+
+    assert fight.end_fight_state(emulator, logger, False, False) is True
+    assert (logger.wins, logger.losses) == (1, 0)
+
+
 def test_record_battle_result_is_idempotent() -> None:
     logger = _logger()
     assert fight.record_battle_result(logger, True) is True
