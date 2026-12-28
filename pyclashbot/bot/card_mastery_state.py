@@ -51,8 +51,9 @@ def collect_card_mastery_rewards(emulator, logger: Logger) -> bool:
         # while card mastery icon exists:
         while card_mastery_rewards_exist_with_delay(emulator):
             logger.change_status("Detected Card Mastery rewards")
-            #   click card mastery icon
-            collect_first_mastery_reward(emulator)
+            if not collect_first_mastery_reward(emulator):
+                logger.change_status("Timed out returning to the card page during Card Mastery")
+                return False
             logger.change_status("Collected a Card Mastery reward!")
             logger.add_card_mastery_reward_collection()
             time.sleep(2)
@@ -71,7 +72,7 @@ def collect_card_mastery_rewards(emulator, logger: Logger) -> bool:
     return True
 
 
-def collect_first_mastery_reward(emulator):
+def collect_first_mastery_reward(emulator) -> bool:
     # click the card mastery reward icon
     emulator.click(CARD_MASTERY_OPTIONS_COORD[0], CARD_MASTERY_OPTIONS_COORD[1])
     time.sleep(0.5)
