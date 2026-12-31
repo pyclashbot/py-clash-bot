@@ -1,9 +1,11 @@
+import json
 import signal
 import traceback
 from multiprocessing import Process, Queue
 from multiprocessing.synchronize import Event
 from typing import Any, Protocol
 
+from pyclashbot.bot.fight import shutdown_battle_outcome
 from pyclashbot.bot.nav import restart_emulator_to_main_menu
 from pyclashbot.bot.states import StateHistory, StateOrder, state_tree
 from pyclashbot.emulators import EmulatorType, get_emulator_registry
@@ -217,6 +219,13 @@ class WorkerProcess(Process):
                 except Exception:
                     logger.error("Failed to stop the emulator cleanly")
                     traceback.print_exc()
+            outcome = shutdown_battle_outcome()
+            if outcome is not None:
+                logger.log(f"Shutdown battle outcome: {outcome}")
+                print(
+                    f"[battle-result] {json.dumps({'type': 'battle_result', 'outcome': outcome})}",
+                    flush=True,
+                )
             logger.change_status("Bot stopped")
             logger.flush()
 

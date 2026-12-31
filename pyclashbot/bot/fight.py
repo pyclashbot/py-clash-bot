@@ -53,14 +53,41 @@ from pyclashbot.utils.versioning import __version__
 ELIXIR_WAIT_TIMEOUT = 40  # too high but someone got errors with that so idk
 ABILITY_TRIGGER_DELAY_S = 3
 INCOMPLETE_DECK_POPUP_DELAY_S = 0.5
+RESULT_NOT_OBSERVED = "result_not_observed"
+
 _battle_result_recorded = False
 _battle_result_won: bool | None = None
+_fight_active = False
 
 
 def reset_battle_result_latch() -> None:
-    global _battle_result_recorded, _battle_result_won
+    global _battle_result_recorded, _battle_result_won, _fight_active
     _battle_result_recorded = False
     _battle_result_won = None
+    _fight_active = False
+
+
+def mark_fight_started() -> None:
+    """Mark that a fight has started and its result has not been settled yet."""
+    global _fight_active
+    _fight_active = True
+
+
+def clear_fight_active() -> None:
+    """Mark the current fight cycle as finished (result settled or abandoned)."""
+    global _fight_active
+    _fight_active = False
+
+
+def shutdown_battle_outcome() -> str | None:
+    """Typed battle outcome for shutdown: win/loss, result_not_observed, or None.
+
+    Returns None when no fight is active, so an early shutdown before a fight
+    does not emit a battle result.
+    """
+    if not _fight_active:
+        return None
+    return battle_result_outcome() or RESULT_NOT_OBSERVED
 
 
 def battle_result_recorded() -> bool:
@@ -73,7 +100,13 @@ def battle_result_outcome() -> str | None:
     return "win" if _battle_result_won else "loss"
 
 
-def record_battle_result(logger: Logger, won: bool, *, track: bool = True) -> bool:
+def record_battle_result(
+    logger: Logger,
+    won: bool,
+    *,
+    track: bool = True,
+    crowns: tuple[int, int] | None = None,
+) -> bool:
     """Record the fight result once; return False when the latch already fired."""
     global _battle_result_recorded, _battle_result_won
     if _battle_result_recorded:
@@ -85,6 +118,8 @@ def record_battle_result(logger: Logger, won: bool, *, track: bool = True) -> bo
             logger.add_win()
         else:
             logger.add_loss()
+        if crowns is not None:
+            logger.add_crowns(crowns[0], crowns[1])
     logger.log(f"Recorded battle result: {'win' if won else 'loss'}")
     return True
 
@@ -101,7 +136,7 @@ def _record_post_battle_result(emulator, logger: Logger, *, track: bool) -> str 
         logger.log(f"Post-battle crown score {player}-{opponent} has no winner; deferring")
         return None
     won = player > opponent
-    record_battle_result(logger, won, track=track)
+    record_battle_result(logger, won, track=track, crowns=(player, opponent))
     outcome = "win" if won else "loss"
     finish_fight_recording(outcome)
     logger.log(f"Post-battle result: {outcome} ({player}-{opponent})")
@@ -135,6 +170,8 @@ def do_fight_state(
     if wait_for_battle_start(emulator, logger) is False:
         logger.change_status("Timed out waiting for battle to start")
         return False
+
+    mark_fight_started()
 
     logger.change_status("Starting fight loop")
     logger.log(f'This is the fight mode: "{fight_mode_chosen}"')
@@ -372,6 +409,7 @@ def end_fight_state(
         logger.log("Failed to return to main menu after fight")
         if not battle_result_recorded():
             finish_fight_recording(None)
+        clear_fight_active()
         return False
 
     logger.log("Returned to main menu after fight")
@@ -384,6 +422,7 @@ def end_fight_state(
             logger.log("Failed while checking if previous game was a win")
             if not battle_result_recorded():
                 finish_fight_recording(None)
+            clear_fight_active()
             return False
 
         outcome = battle_result_outcome()
@@ -397,6 +436,7 @@ def end_fight_state(
         logger.log("Not checking win/loss because check is disabled")
         finish_fight_recording(None)
 
+    clear_fight_active()
     return True
 
 

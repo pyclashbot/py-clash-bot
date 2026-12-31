@@ -208,6 +208,8 @@ class Logger:
                 # fight stats
                 "wins": self.wins,
                 "losses": self.losses,
+                "friendly_crowns": self.friendly_crowns,
+                "enemy_crowns": self.enemy_crowns,
                 "classic_1v1_fights": self.classic_1v1_fights,
                 "classic_2v2_fights": self.classic_2v2_fights,
                 "trophy_road_1v1_fights": self.trophy_road_1v1_fights,
@@ -454,6 +456,12 @@ class Logger:
 
         # Reset win streak on loss
         self.current_win_streak = 0
+
+    @_updates_gui
+    def add_crowns(self, friendly: int, enemy: int) -> None:
+        """Add crowns scored/conceded in a recorded battle."""
+        self.friendly_crowns += friendly
+        self.enemy_crowns += enemy
 
     @_updates_gui
     def add_1v1_fight(self) -> None:

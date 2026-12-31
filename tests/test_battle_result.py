@@ -59,9 +59,25 @@ def test_crown_score_loss_fixture() -> None:
 
 def test_record_battle_result_is_idempotent() -> None:
     logger = _logger()
-    assert fight.record_battle_result(logger, True) is True
-    assert fight.record_battle_result(logger, False) is False
+    assert fight.record_battle_result(logger, True, crowns=(3, 1)) is True
+    assert fight.record_battle_result(logger, False, crowns=(0, 3)) is False
     assert (logger.wins, logger.losses) == (1, 0)
+    assert (logger.friendly_crowns, logger.enemy_crowns) == (3, 1)
+
+
+def test_record_battle_result_persists_crowns_in_stats() -> None:
+    logger = _logger()
+    fight.record_battle_result(logger, True, crowns=(3, 1))
+    stats = logger.get_stats()
+    assert stats is not None
+    assert (stats["friendly_crowns"], stats["enemy_crowns"]) == (3, 1)
+
+
+def test_record_battle_result_skips_crowns_when_not_tracking() -> None:
+    logger = _logger()
+    fight.record_battle_result(logger, True, track=False, crowns=(3, 1))
+    assert (logger.wins, logger.losses) == (0, 0)
+    assert (logger.friendly_crowns, logger.enemy_crowns) == (0, 0)
 
 
 def test_end_fight_survives_nav_failure_after_early_result(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,6 +93,7 @@ def test_end_fight_survives_nav_failure_after_early_result(monkeypatch: pytest.M
         fight.end_fight_state(emulator, logger, False, False)
 
     assert (logger.wins, logger.losses) == (0, 1)
+    assert (logger.friendly_crowns, logger.enemy_crowns) == (0, 3)
 
 
 def test_end_fight_double_call_counts_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,6 +105,7 @@ def test_end_fight_double_call_counts_once(monkeypatch: pytest.MonkeyPatch) -> N
     assert fight.end_fight_state(emulator, logger, False, False) is True
     assert fight.end_fight_state(emulator, logger, False, False) is True
     assert (logger.wins, logger.losses) == (1, 0)
+    assert (logger.friendly_crowns, logger.enemy_crowns) == (3, 1)
 
 
 def test_restart_adds_neither(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -110,3 +128,105 @@ def test_battle_log_fallback_records_when_no_early_result(monkeypatch: pytest.Mo
 
     assert fight.check_if_previous_game_was_win(emulator, logger) is True
     assert (logger.wins, logger.losses) == (1, 0)
+
+
+def test_end_fight_records_loss_crowns_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    logger = _logger()
+    emulator = _FrameEmulator(_load_bgr("post_battle_loss.png"))
+    monkeypatch.setattr(fight, "get_to_main_after_fight", lambda *args: True)
+    monkeypatch.setattr(fight, "check_if_previous_game_was_win", lambda *args, **kwargs: False)
+
+    assert fight.end_fight_state(emulator, logger, False, False) is True
+    assert (logger.wins, logger.losses) == (0, 1)
+    assert (logger.friendly_crowns, logger.enemy_crowns) == (0, 3)
+
+
+def test_shutdown_outcome_is_none_before_fight() -> None:
+    assert fight.shutdown_battle_outcome() is None
+
+
+def test_shutdown_outcome_reports_result_not_observed_mid_fight() -> None:
+    fight.mark_fight_started()
+    assert fight.shutdown_battle_outcome() == "result_not_observed"
+
+
+def test_shutdown_outcome_reports_settled_result() -> None:
+    logger = _logger()
+    fight.mark_fight_started()
+    fight.record_battle_result(logger, True, crowns=(3, 1))
+    assert fight.shutdown_battle_outcome() == "win"
+
+
+def test_sigterm_during_fight_loop_leaves_result_not_observed(monkeypatch: pytest.MonkeyPatch) -> None:
+    logger = _logger()
+    emulator = _FrameEmulator()
+    monkeypatch.setattr(fight, "wait_for_battle_start", lambda *args, **kwargs: True)
+
+    def _interrupt(*args: object, **kwargs: object) -> bool:
+        raise SystemExit(143)
+
+    monkeypatch.setattr(fight, "_fight_loop", _interrupt)
+
+    with pytest.raises(SystemExit):
+        fight.do_fight_state(emulator, logger, False, "Classic 1v1")
+
+    assert fight.shutdown_battle_outcome() == "result_not_observed"
+
+
+def _run_worker_with_signal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_loop) -> dict | None:
+    from multiprocessing import Event, Queue
+
+    from pyclashbot.bot import worker as worker_module
+    from pyclashbot.utils.logger import drain_stats_queue
+
+    stats_queue: Queue = Queue()
+    worker = worker_module.WorkerProcess({}, stats_queue, Event(), str(tmp_path / "worker.log"))
+    monkeypatch.setattr(worker, "_setup_emulator", lambda *args: object())
+
+    def _loop(_emulator, _jobs, logger) -> bool:
+        on_loop(logger)
+        worker_module.WorkerProcess._exit_on_signal(15, None)
+        return True
+
+    monkeypatch.setattr(worker, "_run_bot_loop", _loop)
+
+    with pytest.raises(SystemExit) as excinfo:
+        worker.run()
+
+    assert excinfo.value.code == 143
+    return drain_stats_queue(stats_queue)
+
+
+def test_worker_early_sigterm_emits_no_battle_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshot = _run_worker_with_signal(monkeypatch, tmp_path, lambda _logger: None)
+    out = capsys.readouterr().out
+    assert "[battle-result]" not in out
+    assert snapshot is not None
+    assert snapshot["current_status"] == "Bot stopped"
+
+
+def test_worker_sigterm_mid_fight_emits_result_not_observed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshot = _run_worker_with_signal(monkeypatch, tmp_path, lambda _logger: fight.mark_fight_started())
+    out = capsys.readouterr().out
+    assert '[battle-result] {"type": "battle_result", "outcome": "result_not_observed"}' in out
+    assert snapshot is not None
+    assert (snapshot["wins"], snapshot["losses"]) == (0, 0)
+
+
+def test_worker_sigterm_after_settled_result_emits_win(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _settle(logger) -> None:
+        fight.mark_fight_started()
+        fight.record_battle_result(logger, True, crowns=(3, 1))
+
+    snapshot = _run_worker_with_signal(monkeypatch, tmp_path, _settle)
+    out = capsys.readouterr().out
+    assert '[battle-result] {"type": "battle_result", "outcome": "win"}' in out
+    assert snapshot is not None
+    assert snapshot["wins"] == 1
+    assert (snapshot["friendly_crowns"], snapshot["enemy_crowns"]) == (3, 1)
