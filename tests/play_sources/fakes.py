@@ -178,6 +178,7 @@ def make_remote_source(
     response_timeout_s: float = DEFAULT_RESPONSE_TIMEOUT_S,
     hz: float = DEFAULT_HZ,
     reply_wait_s: float = 0.0,
+    binary_frames: bool = True,
 ) -> RemotePlaySource:
     return RemotePlaySource(
         "wss://example.invalid/cnp",
@@ -192,6 +193,7 @@ def make_remote_source(
         response_timeout_s=response_timeout_s,
         hz=hz,
         reply_wait_s=reply_wait_s,
+        binary_frames=binary_frames,
     )
 
 

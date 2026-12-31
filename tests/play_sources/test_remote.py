@@ -594,6 +594,90 @@ def test_remote_real_client_disables_reconnect(monkeypatch: pytest.MonkeyPatch) 
     assert kwargs["reconnect"] is False
 
 
+def test_remote_real_client_enables_binary_frames_without_deflate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class _CapturingClient:
+        def __init__(
+            self,
+            url: str,
+            *,
+            binary_frames: bool = False,
+            compression: str | None = "deflate",
+            **kwargs: object,
+        ) -> None:
+            captured["url"] = url
+            captured["kwargs"] = kwargs
+            captured["binary_frames"] = binary_frames
+            captured["compression"] = compression
+
+    client_module = types.ModuleType("clashnet.client")
+    setattr(client_module, "Client", _CapturingClient)  # noqa: B010
+    monkeypatch.setitem(sys.modules, "clashnet", types.ModuleType("clashnet"))
+    monkeypatch.setitem(sys.modules, "clashnet.client", client_module)
+    monkeypatch.setattr(RemotePlaySource, "_ensure_websockets_available", staticmethod(lambda: None))
+    monkeypatch.setattr(RemotePlaySource, "_ensure_typed_client_api", staticmethod(lambda client_type: None))
+    source = RemotePlaySource("wss://example.invalid/cnp")
+
+    source._build_client()
+
+    assert captured["binary_frames"] is True
+    assert captured["compression"] is None
+    kwargs = cast("dict[str, object]", captured["kwargs"])
+    assert kwargs["reconnect"] is False
+
+
+def test_remote_binary_frames_falls_back_to_json_on_old_clashnet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class _OldClient:
+        def __init__(self, url: str, **kwargs: object) -> None:
+            captured["url"] = url
+            captured["kwargs"] = kwargs
+
+    client_module = types.ModuleType("clashnet.client")
+    setattr(client_module, "Client", _OldClient)  # noqa: B010
+    monkeypatch.setitem(sys.modules, "clashnet", types.ModuleType("clashnet"))
+    monkeypatch.setitem(sys.modules, "clashnet.client", client_module)
+    monkeypatch.setattr(RemotePlaySource, "_ensure_websockets_available", staticmethod(lambda: None))
+    monkeypatch.setattr(RemotePlaySource, "_ensure_typed_client_api", staticmethod(lambda client_type: None))
+    source = RemotePlaySource("wss://example.invalid/cnp")
+
+    source._build_client()
+
+    kwargs = cast("dict[str, object]", captured["kwargs"])
+    assert "binary_frames" not in kwargs
+    assert "compression" not in kwargs
+
+
+def test_remote_client_factory_receives_paired_binary_transport_options() -> None:
+    client = FakeClient()
+    captured: dict[str, object] = {}
+    source = make_remote_source(client, captured=captured)
+
+    source._build_client()
+
+    kwargs = cast("dict[str, object]", captured["kwargs"])
+    assert kwargs["binary_frames"] is True
+    assert kwargs["compression"] is None
+
+
+def test_remote_binary_frames_false_uses_json_transport() -> None:
+    client = FakeClient()
+    captured: dict[str, object] = {}
+    source = make_remote_source(client, captured=captured, binary_frames=False)
+
+    source._build_client()
+
+    kwargs = cast("dict[str, object]", captured["kwargs"])
+    assert "binary_frames" not in kwargs
+    assert "compression" not in kwargs
+
+
 def test_remote_handshake_retries_are_bounded_by_connect_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [100.0]
     monkeypatch.setattr(remote_module.time, "monotonic", lambda: clock[0])

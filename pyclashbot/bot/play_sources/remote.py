@@ -249,6 +249,11 @@ class RemotePlaySource:
     ``clashnet`` is optional: constructing this class is free, and the import only
     happens in :meth:`start`. If remote play is selected without the dependency, a
     :class:`RemotePlaySourceUnavailableError` explains how to install it.
+
+    With ``binary_frames=True`` (default) frames use the additive binary raw-JPEG
+    transport paired with ``compression=None`` (no permessage-deflate). Older
+    ``clashnet`` builds without binary-frame support, or ``binary_frames=False``,
+    fall back to JSON text frames with the library's deflate default.
     """
 
     id = "remote-policy"
@@ -278,6 +283,7 @@ class RemotePlaySource:
         client_version: str = __version__,
         connect_timeout: float = 10.0,
         request_timeout: float = 10.0,
+        binary_frames: bool = True,
         client_factory: Callable[..., CnPClient] | None = None,
     ) -> None:
         if not url:
@@ -342,6 +348,7 @@ class RemotePlaySource:
         self.client_version = client_version
         self.connect_timeout = connect_timeout
         self.request_timeout = request_timeout
+        self.binary_frames = binary_frames
         self.client_factory = client_factory
 
         self._client: CnPClient | None = None
@@ -638,6 +645,9 @@ class RemotePlaySource:
             "model_version": self.model_version,
         }
         if self.client_factory is not None:
+            if self.binary_frames:
+                extras["binary_frames"] = True
+                extras["compression"] = None
             return self.client_factory(self.url, **kwargs, **extras)
 
         try:
@@ -649,6 +659,28 @@ class RemotePlaySource:
 
         self._ensure_websockets_available()
         self._ensure_typed_client_api(Client)
+        # Binary frames and no-deflate are one paired transport choice: only pass
+        # both when the installed client supports them; otherwise stay on JSON.
+        if self.binary_frames and self._client_supports_binary_frames(Client):
+            return Client(
+                self.url,
+                session_id=self.session_id,
+                consent_training=self.consent_training,
+                client_name=self.client_name,
+                client_version=self.client_version,
+                connect_timeout=connect_timeout,
+                request_timeout=self.request_timeout,
+                # A live battle must not sit inside a handshake retry loop: a dropped
+                # connection should surface to step() instead of reconnecting blind.
+                reconnect=False,
+                headers=self._auth_headers(),
+                hello_metadata=dict(self.hello_metadata),
+                model_version=self.model_version,
+                binary_frames=True,
+                compression=None,
+            )
+        if self.binary_frames:
+            _log.debug("installed clashnet lacks binary frame support; using JSON frames")
         return Client(
             self.url,
             session_id=self.session_id,
@@ -675,6 +707,15 @@ class RemotePlaySource:
                 "remote play requires 'websockets'; install 'clash-net-lib[client]', "
                 "e.g. pip install 'pyclashbot[remote]'",
             ) from exc
+
+    @staticmethod
+    def _client_supports_binary_frames(client_type: type[object]) -> bool:
+        """Whether the installed ``Client`` accepts the paired binary/no-deflate options."""
+        try:
+            parameters = inspect.signature(client_type.__init__).parameters
+        except (TypeError, ValueError):
+            return False
+        return {"binary_frames", "compression"} <= parameters.keys()
 
     @staticmethod
     def _ensure_typed_client_api(client_type: type[object]) -> None:
