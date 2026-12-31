@@ -1120,20 +1120,119 @@ def test_remote_ignores_future_seq_without_suppressing_later_actions() -> None:
     assert action.seq == 1
 
 
-def test_remote_drops_action_older_than_threshold() -> None:
-    client = FakeClient()
-    source = make_remote_source(client, stale_after_s=0.5)
-    source.start(emulator=None, logger=fight.Logger(timed=False))
-    source._sent_at[6] = time.monotonic() - 5.0
+def test_remote_accepts_late_reply_for_newest_frame_beyond_stale_after() -> None:
+    source = RemotePlaySource("wss://example.invalid/cnp", stale_after_s=0.5)
+    now = time.monotonic()
+    source._sent_at[6] = now - 5.0
 
     play: DecodedPlay = {"type": "deploy", "slot": 1, "xy_px": (10.0, 20.0), "game_s": 1.0}
     action = source._select_action(
         [decoded_play(6, play)],
         latest_seq=6,
-        now=time.monotonic(),
+        now=now,
+    )
+
+    assert action is not None
+    assert action.seq == 6
+
+
+def test_remote_drops_previous_frame_reply_beyond_stale_after() -> None:
+    source = RemotePlaySource("wss://example.invalid/cnp", stale_after_s=0.5)
+    now = time.monotonic()
+    source._sent_at[5] = now - 5.0
+    source._sent_at[6] = now
+    previous: DecodedPlay = {"type": "deploy", "slot": 1, "xy_px": (10.0, 20.0), "game_s": 1.0}
+    # The newer reply is unusable (deploy missing coordinates), so the old
+    # previous-frame deploy would be selected if stale_after_s did not drop it.
+    invalid_newest: DecodedPlay = {"type": "deploy", "slot": 1, "game_s": 2.0}
+
+    action = source._select_action(
+        [decoded_play(5, previous), decoded_play(6, invalid_newest)],
+        latest_seq=5,
+        latest_sent_seq=6,
+        now=now,
     )
 
     assert action is None
+    assert source._last_action_seq == -1
+
+
+def test_remote_late_newest_reply_resets_transient_error_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(remote_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    client = FakeClient()
+    source = make_remote_source(client, reply_wait_s=0.2, response_timeout_s=30.0)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+
+    client.messages = [_transient_error(1)]
+    assert source.step(frame(), 1, 1.0) is None
+    clock[0] = 1001.0
+    client.messages = [_transient_error(2)]
+    assert source.step(frame(), 2, 2.0) is None
+    clock[0] = 1002.0
+    client.messages = []
+    assert source.step(frame(), 3, 3.0) is None
+    assert source._transient_error_count == 2
+
+    # Reply for seq 3 arrives on the next tick, > stale_after_s (0.75 s) but
+    # well inside response_timeout_s: it must play and reset the error count.
+    clock[0] = 1003.0
+    client.messages = [decoded_play(3, {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 3.0})]
+    action = source.step(frame(), 4, 4.0)
+
+    assert action is not None
+    assert action.seq == 3
+    assert source._transient_error_count == 0
+    source.close()
+
+
+def test_remote_sustained_slow_server_plays_latest_instead_of_erroring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow link that answers on the next tick (> stale_after_s) keeps playing.
+
+    The live loop runs slower than the configured 3 Hz (screencap cost), so an
+    ~0.8 s reply lands on the next tick at ~1 s old: beyond stale_after_s=0.75
+    but still the newest completed frame's reply inside response_timeout_s.
+    """
+    clock = [1000.0]
+    monkeypatch.setattr(remote_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    source = make_remote_source(_RttClient(rtt_s=0.8), reply_wait_s=0.2, response_timeout_s=5.0)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    started = clock[0]
+
+    actions: list[int] = []
+    for seq in range(1, 7):
+        clock[0] = max(clock[0], started + (seq - 1) * 1.0)
+        action = source.step(frame(), seq, float(seq))
+        if action is not None:
+            actions.append(action.seq)
+
+    assert actions == [1, 2, 3, 4, 5]
+    assert source._transient_error_count == 0
+    source.close()
+
+
+def test_remote_duplicate_and_superseded_replies_are_never_acted() -> None:
+    client = FakeClient()
+    source = make_remote_source(client)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    play: DecodedPlay = {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0}
+
+    client.messages = [decoded_play(1, play), decoded_play(1, play)]
+    action = source.step(frame(), 1, 1.0)
+    assert action is not None
+    assert action.seq == 1
+    assert source._last_action_seq == 1
+
+    client.messages = [decoded_play(1, play)]
+    assert source.step(frame(), 2, 2.0) is None
+
+    source._latest_seq = 5
+    client.messages = [decoded_play(4, play)]
+    assert source.step(frame(), 5, 5.0) is None
     source.close()
 
 
