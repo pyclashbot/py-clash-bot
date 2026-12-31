@@ -132,6 +132,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[headless] signal {signum} received again, hard exit", flush=True)
         os._exit(130)
 
+    # Install handlers before any worker/emulator setup so an early SIGTERM
+    # cannot kill the parent with the default action and orphan the child.
+    signal.signal(signal.SIGINT, _request_shutdown)
+    signal.signal(signal.SIGTERM, _request_shutdown)
+    if signal_count:
+        print("[headless] stopped", flush=True)
+        return 0
+
     stop_drain = threading.Event()
     drain = threading.Thread(target=_drain_stats, args=(stats, stop_drain), daemon=True)
     drain.start()
@@ -140,9 +148,13 @@ def main(argv: list[str] | None = None) -> int:
         f"[headless] emulator={jobs['emulator']} serial={args.adb_serial} log={args.log_path}",
         flush=True,
     )
+    if signal_count:
+        stop_drain.set()
+        print("[headless] stopped", flush=True)
+        return 0
     worker.start()
-    signal.signal(signal.SIGINT, _request_shutdown)
-    signal.signal(signal.SIGTERM, _request_shutdown)
+    if signal_count:
+        stop_worker_process(worker, shutdown)
     try:
         while worker.is_alive():
             worker.join(timeout=0.5)
