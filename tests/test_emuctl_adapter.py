@@ -252,6 +252,28 @@ def test_connect_default_passes_display_config(monkeypatch: pytest.MonkeyPatch) 
     assert ("configure", None) in facade.calls
 
 
+def test_connect_default_closes_facade_when_configure_is_interrupted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    facade = _FakeFacade()
+
+    def interrupt(self: _FakeFacade, spec: object = None) -> None:
+        raise SystemExit(143)
+
+    monkeypatch.setattr(_FakeFacade, "configure", interrupt)
+    fake_module = types.SimpleNamespace(
+        AdbConfig=lambda **kwargs: ("adb", kwargs),
+        DisplayConfig=lambda **kwargs: ("display", kwargs),
+        EmuctlConfig=lambda **kwargs: ("config", kwargs),
+        connect_sync=lambda target, *, config=None: facade,
+    )
+    monkeypatch.setitem(sys.modules, "emuctl", fake_module)
+
+    with pytest.raises(SystemExit):
+        emuctl_adapter._connect_default("adb:127.0.0.1:5555")
+    assert facade.close_calls == 1
+
+
 def test_stop_closes_facade_without_adb(monkeypatch: pytest.MonkeyPatch) -> None:
     controller, facade = _controller(monkeypatch)
 

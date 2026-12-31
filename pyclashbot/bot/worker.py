@@ -115,6 +115,11 @@ class WorkerProcess(Process):
             logger.change_status(f"Failed to start {emulator_selection}. Verify its installation!")
             self._abort_failed_setup(emu, logger)
             return None
+        except BaseException:
+            # Signal handlers raise SystemExit; release any partially set-up
+            # emulator/remote-play facade before the signal propagates.
+            self._abort_failed_setup(emu, logger)
+            raise
 
     @staticmethod
     def _abort_failed_setup(emulator, logger: ProcessLogger) -> None:
@@ -188,6 +193,12 @@ class WorkerProcess(Process):
         raise SystemExit(128 + signum)
 
     def run(self) -> None:
+        # Install signal handlers before setup: an early SIGTERM during emulator
+        # boot/remote-play connect must unwind through finally and stop it.
+        if self.cleanup_on_exit:
+            signal.signal(signal.SIGINT, self._exit_on_signal)
+            signal.signal(signal.SIGTERM, self._exit_on_signal)
+
         print("WorkerProcess run()...")
         attach_worker_file_logging(self.session_log_path)
 
@@ -196,13 +207,12 @@ class WorkerProcess(Process):
         emulator = None
 
         try:
+            if self.shutdown_event is not None and self.shutdown_event.is_set():
+                return
+
             emulator = self._setup_emulator(self.jobs, logger)
             if emulator is None:
                 raise SystemExit(1)
-
-            if self.cleanup_on_exit:
-                signal.signal(signal.SIGINT, self._exit_on_signal)
-                signal.signal(signal.SIGTERM, self._exit_on_signal)
 
             if not self._run_bot_loop(emulator, self.jobs, logger):
                 raise SystemExit(1)

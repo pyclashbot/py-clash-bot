@@ -5,15 +5,20 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from pyclashbot.emulators import EmulatorType
 from pyclashbot.headless import build_jobs, parse_args
 from pyclashbot.interface.enums import UIField
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -216,3 +221,151 @@ def test_emuctl_controller_is_registered_for_headless() -> None:
     assert EmulatorType.EMUCTL in registry
     module = importlib.import_module("pyclashbot.emulators.emuctl")
     assert registry[EmulatorType.EMUCTL] is module.EmuctlController
+
+
+def test_headless_installs_signal_handlers_before_worker_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyclashbot import headless
+
+    installed: dict[int, object] = {}
+    order: list[tuple[str, int | None]] = []
+
+    def fake_signal(signum: int, handler: Callable[[int, object], None]) -> object:
+        installed[signum] = handler
+        order.append(("signal", signum))
+        return handler
+
+    class _FakeWorker:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            order.append(("start", None))
+            assert signal.SIGTERM in installed
+
+        def is_alive(self) -> bool:
+            return False
+
+        @property
+        def exitcode(self) -> int:
+            return 0
+
+    monkeypatch.setattr(headless.signal, "signal", fake_signal)
+    monkeypatch.setattr(headless, "WorkerProcess", _FakeWorker)
+
+    assert headless.main(["--adb-serial", "127.0.0.1:5555"]) == 0
+    assert order.index(("signal", signal.SIGTERM)) < order.index(("start", None))
+
+
+def test_headless_signal_before_worker_start_exits_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyclashbot import headless
+
+    started: list[bool] = []
+
+    def fake_signal(signum: int, handler: Callable[[int, object], None]) -> object:
+        if signum == signal.SIGTERM:
+            handler(signum, None)
+        return handler
+
+    class _FakeWorker:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            started.append(True)
+
+        def is_alive(self) -> bool:
+            return False
+
+    monkeypatch.setattr(headless.signal, "signal", fake_signal)
+    monkeypatch.setattr(headless, "WorkerProcess", _FakeWorker)
+
+    assert headless.main(["--adb-serial", "127.0.0.1:5555"]) == 0
+    assert started == []
+
+
+def test_worker_installs_signal_handlers_before_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from multiprocessing import Event, Queue
+
+    from pyclashbot.bot import worker as worker_module
+
+    installed: dict[int, object] = {}
+    order: list[tuple[str, int | None]] = []
+
+    def fake_signal(signum: int, handler: Callable[[int, object], None]) -> object:
+        installed[signum] = handler
+        order.append(("signal", signum))
+        return handler
+
+    monkeypatch.setattr(worker_module.signal, "signal", fake_signal)
+    worker = worker_module.WorkerProcess({}, Queue(), Event(), str(tmp_path / "worker.log"), cleanup_on_exit=True)
+
+    def _setup(*args: object) -> object:
+        order.append(("setup", None))
+        assert signal.SIGTERM in installed
+        raise SystemExit(1)
+
+    monkeypatch.setattr(worker, "_setup_emulator", _setup)
+    with pytest.raises(SystemExit):
+        worker.run()
+    assert order.index(("signal", signal.SIGTERM)) < order.index(("setup", None))
+
+
+def test_early_sigterm_during_setup_aborts_partial_emulator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from multiprocessing import Event, Queue
+
+    from pyclashbot.bot import worker as worker_module
+    from pyclashbot.emulators import EmulatorType
+
+    aborted: list[str] = []
+    original_handler = signal.getsignal(signal.SIGTERM)
+
+    class _FakeController:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+        def restart(self) -> None:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        def abort(self) -> None:
+            aborted.append("abort")
+
+        def stop(self) -> None:
+            aborted.append("stop")
+
+    monkeypatch.setattr(worker_module, "get_emulator_registry", lambda: {EmulatorType.ADB: _FakeController})
+    monkeypatch.setattr(
+        worker_module,
+        "restart_emulator_to_main_menu",
+        lambda emu, _logger: emu.restart(),
+    )
+    jobs = {"emulator": EmulatorType.ADB, UIField.ADB_SERIAL.value: "emulator-5554"}
+    worker = worker_module.WorkerProcess(jobs, Queue(), Event(), str(tmp_path / "worker.log"), cleanup_on_exit=True)
+    try:
+        with pytest.raises(SystemExit) as excinfo:
+            worker.run()
+        assert excinfo.value.code == 128 + signal.SIGTERM
+    finally:
+        signal.signal(signal.SIGTERM, original_handler)
+    assert "abort" in aborted
+
+
+def test_worker_exits_before_setup_when_shutdown_already_requested(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from multiprocessing import Event, Queue
+
+    from pyclashbot.bot import worker as worker_module
+
+    called: list[bool] = []
+    shutdown = Event()
+    shutdown.set()
+    worker = worker_module.WorkerProcess({}, Queue(), shutdown, str(tmp_path / "worker.log"), cleanup_on_exit=True)
+    monkeypatch.setattr(worker, "_setup_emulator", lambda *args: called.append(True) or None)
+    monkeypatch.setattr(worker_module.signal, "signal", lambda *args: None)
+
+    worker.run()
+    assert called == []

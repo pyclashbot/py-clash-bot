@@ -98,7 +98,15 @@ def _connect_default(
         display=DisplayConfig(width=REQUIRED_WIDTH, height=REQUIRED_HEIGHT, dpi=REQUIRED_DENSITY),
     )
     facade = connect_sync(target, config=config)
-    facade.configure()
+    try:
+        facade.configure()
+    except BaseException:
+        # An early SIGTERM during configuration must not orphan the facade.
+        try:
+            facade.close()
+        except Exception:
+            pass
+        raise
     return facade
 
 
