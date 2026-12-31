@@ -63,7 +63,15 @@ def test_installed_clashnet_exposes_the_typed_api() -> None:
     assert callable(clashnet.decode.decode_server_message)
     assert clashnet_typed_api_available() is True
     parameters = inspect.signature(clashnet.client.Client.__init__).parameters
-    assert {"headers", "hello_metadata", "model_version", "reconnect"} <= parameters.keys()
+    assert {
+        "headers",
+        "hello_metadata",
+        "model_version",
+        "reconnect",
+        "binary_frames",
+        "compression",
+    } <= parameters.keys()
+    assert callable(getattr(clashnet.client.Client, "wait_for_message", None))
     assert hasattr(clashnet.client.Client, "dropped")
     assert hasattr(clashnet.client.Client, "unknown_types")
 

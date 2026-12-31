@@ -82,8 +82,8 @@ _log = logging.getLogger(__name__)
 # ~100 ms cloud RTT this absorbs the reply inside the current tick instead of
 # leaving the action queued until the next one.
 DEFAULT_REPLY_WAIT_S = 0.2
-# Fallback poll for clients without ``wait_for_message`` (the pinned clash-net-lib
-# predates it); the library's blocking wait is used whenever it is available.
+# Fallback poll for older clients without ``wait_for_message``; the pinned
+# clash-net-lib provides it, so the blocking wait is used on the normal path.
 _REPLY_POLL_INTERVAL_S = 0.001
 # Slack on top of one frame plus the reply wait for previous-frame replies, so a
 # reply that arrives just as the next tick starts is still inside the window.

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import struct
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -91,7 +92,12 @@ class _CnpServer:
             # A closed socket is the normal end of a handler; never let it escape.
             with contextlib.suppress(Exception):
                 for raw in connection:
-                    message = json.loads(raw)
+                    payload = raw
+                    if isinstance(raw, bytes):
+                        # Binary frame: uint32 BE header length | JSON header | image.
+                        (header_len,) = struct.unpack(">I", raw[:4])
+                        payload = raw[4 : 4 + header_len]
+                    message = json.loads(payload)
                     if not isinstance(message, dict):
                         continue
                     if message.get("type") == "hello":
