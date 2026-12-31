@@ -4,7 +4,7 @@
 #   so it validates the configuration that ships without the optional extra.
 #   The clashnet-dependent tests skip here by design.
 # * remote-extra installs the optional `remote` extra, which pins
-#   clash-net-lib 0.3.0 (typed decoding) at commit d36b38e, so it validates the
+#   clash-net-lib 0.3.0 (typed decoding) at commit db4345f, so it validates the
 #   remote play path end to end. Re-point that pin (and this comment) when
 #   clash-net-lib publishes a 0.3.0 release.
 name: Tests
