@@ -177,7 +177,6 @@ def _run_worker_with_signal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_
     from multiprocessing import Event, Queue
 
     from pyclashbot.bot import worker as worker_module
-    from pyclashbot.utils.logger import drain_stats_queue
 
     stats_queue: Queue = Queue()
     worker = worker_module.WorkerProcess({}, stats_queue, Event(), str(tmp_path / "worker.log"))
@@ -194,7 +193,14 @@ def _run_worker_with_signal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_
         worker.run()
 
     assert excinfo.value.code == 143
-    return drain_stats_queue(stats_queue)
+    # multiprocessing.Queue feeds asynchronously; drain until it goes quiet so
+    # the last flushed snapshot is never missed by a get_nowait race.
+    latest = None
+    while True:
+        try:
+            latest = stats_queue.get(timeout=0.2)
+        except Exception:
+            return latest
 
 
 def test_worker_early_sigterm_emits_no_battle_result(
