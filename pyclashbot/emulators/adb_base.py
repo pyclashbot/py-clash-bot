@@ -17,12 +17,30 @@ from pyclashbot.utils.subprocess import run as run_command
 
 logger = logging.getLogger(__name__)
 
+# Launch / verification plumbing for start_app().
+_LAUNCHER_CATEGORY = "android.intent.category.LAUNCHER"
+_LAUNCH_ACTION = "android.intent.action.MAIN"
+_MONKEY_SYSKEYS_RC = 251
+_START_APP_TIMEOUT_S = 30.0
+_LAUNCH_CONFIRM_TIMEOUT_S = 10.0
+_PIDOF_POLL_INTERVAL_S = 0.5
+
 # Valid device serial patterns to prevent command injection
 _DEVICE_SERIAL_PATTERNS = [
     re.compile(r"^[a-zA-Z0-9._-]+:\d{1,5}$"),  # host:port (localhost, IP, hostname)
     re.compile(r"^emulator-\d+$"),  # emulator-5554
     re.compile(r"^[A-Za-z0-9]{6,}$"),  # USB serial
 ]
+
+
+def _stderr_suffix(result: subprocess.CompletedProcess) -> str:
+    """Render a command's stderr as a compact suffix for error messages."""
+    stderr = result.stderr
+    if not stderr:
+        return ""
+    text = stderr if isinstance(stderr, str) else stderr.decode("utf-8", "ignore")
+    text = text.strip()
+    return f"; stderr: {text}" if text else ""
 
 
 def validate_device_serial(serial: str | None) -> bool:
@@ -116,7 +134,7 @@ class AdbBasedController(BaseEmulatorController, ABC):
             "keys",
         }
 
-    def adb(self, command: str, binary_output: bool = False) -> subprocess.CompletedProcess:
+    def adb(self, command: str, binary_output: bool = False, timeout: float = 30.0) -> subprocess.CompletedProcess:
         """
         Execute an ADB command with automatic device scoping.
 
@@ -127,6 +145,8 @@ class AdbBasedController(BaseEmulatorController, ABC):
             command (str): The ADB command to execute (e.g., "shell input tap 1 2").
             binary_output (bool): Whether to capture stdout as bytes (True) or
                                   decode as text (False).
+            timeout (float): Per-command timeout in seconds. Callers with a
+                             shared deadline pass their shrinking remainder.
 
         Returns:
             subprocess.CompletedProcess: The result of the ADB command.
@@ -150,10 +170,10 @@ class AdbBasedController(BaseEmulatorController, ABC):
         logger.debug("Executing ADB: %s", argv)
 
         try:
-            result = run_command(argv, timeout=30, text=not binary_output, env=self.adb_env)
+            result = run_command(argv, timeout=timeout, text=not binary_output, env=self.adb_env)
         except TimeoutExpired as e:
             # A wedged adb is an unreachable emulator, not merely a failed command.
-            raise EmulatorNotReadyError(f"adb command timed out after 30s: {command}") from e
+            raise EmulatorNotReadyError(f"adb command timed out after {timeout:g}s: {command}") from e
 
         if binary_output:
             logger.debug("ADB result: rc=%d, stdout=%d bytes", result.returncode, len(result.stdout or b""))
@@ -261,22 +281,76 @@ class AdbBasedController(BaseEmulatorController, ABC):
         logger.debug("Screenshot captured: %dx%d", img.shape[1], img.shape[0])
         return img
 
-    def start_app(self, package_name: str):
-        """
-        Start an app using ADB monkey command.
+    def start_app(self, package_name: str, timeout: float | None = None):
+        """Launch an app, falling back once to ``am start`` on monkey rc 251.
 
-        Args:
-            package_name (str): The package name to start.
-
-        Returns:
-            True if the app was launched.
+        ``monkey --pct-syskeys 0`` is the primary launcher (headless Android 14
+        images abort plain monkey with rc 251 because they have no physical
+        keys). If it still returns rc 251, one package-scoped MAIN/LAUNCHER
+        ``am start -W`` intent is tried; other failures are not retried. The
+        launch commands and the ``pidof`` verification all share one deadline,
+        passing only the shrinking remainder to each ADB call.
 
         Raises:
-            EmulatorNotReadyError: If the app is not installed.
+            EmulatorNotReadyError: If the app is not installed, a launch fails,
+                both launch mechanisms fail, or ``pidof`` never sees the process.
         """
         if not self._check_app_installed(package_name):
             raise EmulatorNotReadyError(f"{package_name} is not installed on the emulator")
 
+        budget = _START_APP_TIMEOUT_S if timeout is None else timeout
+        deadline = time.monotonic() + budget
+
+        def remaining() -> float:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise EmulatorNotReadyError(f"Timed out launching {package_name}")
+            return left
+
         logger.info("Launching app: %s", package_name)
-        self.adb(f"shell monkey -p {package_name} -c android.intent.category.LAUNCHER 1")
+        monkey = self.adb(
+            f"shell monkey -p {package_name} -c {_LAUNCHER_CATEGORY} --pct-syskeys 0 1",
+            timeout=remaining(),
+        )
+        if monkey.returncode == _MONKEY_SYSKEYS_RC:
+            logger.warning(
+                "monkey launch failed with rc=%d for %s; trying am start fallback",
+                monkey.returncode,
+                package_name,
+            )
+            fallback = self.adb(
+                f"shell am start -W -a {_LAUNCH_ACTION} -c {_LAUNCHER_CATEGORY} -p {package_name}",
+                timeout=remaining(),
+            )
+            if fallback.returncode != 0:
+                raise EmulatorNotReadyError(
+                    f"Failed to launch {package_name}: monkey --pct-syskeys 0 failed with "
+                    f"rc={monkey.returncode}{_stderr_suffix(monkey)}; am start fallback failed with "
+                    f"rc={fallback.returncode}{_stderr_suffix(fallback)}"
+                ) from None
+        elif monkey.returncode != 0:
+            raise EmulatorNotReadyError(
+                f"Failed to launch {package_name}: monkey --pct-syskeys 0 failed with "
+                f"rc={monkey.returncode}{_stderr_suffix(monkey)}"
+            ) from None
+
+        if not self._wait_for_process(package_name, deadline):
+            raise EmulatorNotReadyError(
+                f"Failed to launch {package_name}: launch command exited 0 but pidof found no process"
+            ) from None
         return True
+
+    def _wait_for_process(self, package_name: str, deadline: float) -> bool:
+        """Poll ``pidof`` under the shared deadline until a process appears."""
+        confirm_deadline = min(deadline, time.monotonic() + _LAUNCH_CONFIRM_TIMEOUT_S)
+        while True:
+            left = confirm_deadline - time.monotonic()
+            if left <= 0:
+                return False
+            result = self.adb(f"shell pidof {package_name}", timeout=left)
+            if result.returncode == 0 and (result.stdout or "").strip():
+                return True
+            left = confirm_deadline - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(_PIDOF_POLL_INTERVAL_S, left))
