@@ -82,7 +82,9 @@ _log = logging.getLogger(__name__)
 # ~100 ms cloud RTT this absorbs the reply inside the current tick instead of
 # leaving the action queued until the next one.
 DEFAULT_REPLY_WAIT_S = 0.2
-_REPLY_POLL_INTERVAL_S = 0.01
+# Fallback poll for clients without ``wait_for_message`` (the pinned clash-net-lib
+# predates it); the library's blocking wait is used whenever it is available.
+_REPLY_POLL_INTERVAL_S = 0.001
 # Slack on top of one frame plus the reply wait for previous-frame replies, so a
 # reply that arrives just as the next tick starts is still inside the window.
 _STALE_AFTER_MARGIN_S = 0.1
@@ -354,6 +356,8 @@ class RemotePlaySource:
         self._last_dropped = 0
         self._last_unknown_types = 0
         self._transient_error_count = 0
+        self._reply_count = 0
+        self._reply_late_count = 0
         self._logger: Logger | None = None
         self._start_emulator: EmulatorProtocol | None = None
         self._start_fight_mode = "Classic 1v1"
@@ -388,6 +392,23 @@ class RemotePlaySource:
             return self._last_unknown_types
         return client.unknown_types
 
+    @property
+    def reply_count(self) -> int:
+        """Number of matched reply messages observed with a send timestamp."""
+        return self._reply_count
+
+    @property
+    def reply_late_count(self) -> int:
+        """Replies whose send-to-drain latency exceeded ``reply_wait_s``."""
+        return self._reply_late_count
+
+    @property
+    def reply_late_rate(self) -> float | None:
+        """Fraction of replies slower than ``reply_wait_s``, or ``None`` with no replies."""
+        if self._reply_count == 0:
+            return None
+        return self._reply_late_count / self._reply_count
+
     def start(
         self,
         *,
@@ -413,6 +434,8 @@ class RemotePlaySource:
         self._last_dropped = 0
         self._last_unknown_types = 0
         self._transient_error_count = 0
+        self._reply_count = 0
+        self._reply_late_count = 0
 
         capabilities: Capabilities | None = None
         client: CnPClient | None = None
@@ -553,6 +576,12 @@ class RemotePlaySource:
         return self._handle_failure(caught, frame_bgr, seq, game_s)
 
     def close(self, outcome: str | None = None) -> None:
+        if self.reply_wait_s > 0 and self._reply_count and self._reply_late_count:
+            rate = self._reply_late_count / self._reply_count
+            self._log(
+                f"remote play reply-late rate: {self._reply_late_count}/{self._reply_count} "
+                f"({rate:.1%}) slower than reply_wait_s={self.reply_wait_s:.3f}s",
+            )
         self._close_client()
         if self.fallback is not None and self._fallback_started:
             self.fallback.close(outcome)
@@ -698,6 +727,8 @@ class RemotePlaySource:
         latency; a late reply for the newest frame is picked up on the next tick
         as long as it is still inside ``response_timeout_s``.
 
+        Uses the transport's blocking ``wait_for_message(timeout)`` when present
+        (event-driven, no sleep loop); older clients fall back to a <=1 ms poll.
         Returns ``reply_wait_s=0`` non-blocking drain behaviour, and stops waiting
         as soon as the client reports a disconnect (``step`` then raises).
         """
@@ -710,11 +741,19 @@ class RemotePlaySource:
         latest_sent_seq = max(latest_seq, seq)
         deadline = time.monotonic() + wait_s
         messages: list[DecodedPlayMessage | DecodedErrorMessage] = []
+        pending: list[QueuedServerMessage] = []
+        wait_for_message = cast(
+            "Callable[[float | None], QueuedServerMessage | None] | None",
+            getattr(client, "wait_for_message", None),
+        )
         while True:
             observed_at = time.monotonic()
-            batch = _action_messages(client.drain())
+            raw = [*pending, *client.drain()]
+            pending.clear()
+            batch = _action_messages(raw)
             for message in batch:
                 self._remember_observed_at(message, observed_at)
+                self._record_reply_latency(message, observed_at)
             messages.extend(batch)
             if wait_s <= 0:
                 return messages
@@ -731,7 +770,28 @@ class RemotePlaySource:
             remaining = deadline - observed_at
             if remaining <= 0:
                 return messages
-            time.sleep(min(_REPLY_POLL_INTERVAL_S, remaining))
+            if wait_for_message is not None:
+                waited = wait_for_message(remaining)
+                if waited is not None:
+                    pending.append(waited)
+            else:
+                time.sleep(min(_REPLY_POLL_INTERVAL_S, remaining))
+
+    def _record_reply_latency(
+        self,
+        message: DecodedPlayMessage | DecodedErrorMessage,
+        observed_at: float,
+    ) -> None:
+        """Count send-to-drain reply latency and flag replies past ``reply_wait_s``."""
+        seq = message.get("seq")
+        if not isinstance(seq, int):
+            return
+        sent = self._sent_at.get(seq)
+        if sent is None:
+            return
+        self._reply_count += 1
+        if observed_at - sent > self.reply_wait_s:
+            self._reply_late_count += 1
 
     def _has_actionable_reply(
         self,

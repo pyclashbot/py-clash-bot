@@ -10,6 +10,7 @@ import inspect
 import json
 import logging
 import sys
+import threading
 import time
 import types
 from typing import TYPE_CHECKING, Literal, cast
@@ -125,6 +126,40 @@ class _DelayedClient(FakeClient):
             self.remaining -= 1
             return []
         return super().drain()
+
+
+class _WaitClient(FakeClient):
+    """FakeClient with the library's blocking ``wait_for_message`` surface."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._cond = threading.Condition()
+        self.wait_timeouts: list[float | None] = []
+
+    def push(self, message: QueuedServerMessage) -> None:
+        with self._cond:
+            self.messages.append(message)
+            self._cond.notify_all()
+
+    def drain(self) -> list[QueuedServerMessage]:
+        with self._cond:
+            messages = self.messages
+            self.messages = []
+            return messages
+
+    def wait_for_message(self, timeout: float | None = None) -> QueuedServerMessage | None:
+        self.wait_timeouts.append(timeout)
+        with self._cond:
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while not self.messages:
+                if deadline is None:
+                    self._cond.wait()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    self._cond.wait(remaining)
+            return self.messages.pop(0)
 
 
 class _CapabilityClient(FakeClient):
@@ -388,6 +423,50 @@ def test_remote_waits_inside_step_for_matching_reply() -> None:
     assert action is not None
     assert action.seq == 1
     assert client.drains == 4
+    source.close()
+
+
+def test_remote_reply_wait_uses_blocking_wait_without_sleeping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _WaitClient()
+    source = make_remote_source(client, reply_wait_s=0.2)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    monkeypatch.setattr(remote_module.time, "sleep", lambda _seconds: pytest.fail("drain must not sleep"))
+    timer = threading.Timer(
+        0.02,
+        lambda: client.push(
+            decoded_play(1, {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0}),
+        ),
+    )
+    timer.start()
+
+    started = time.monotonic()
+    action = source.step(frame(), 1, 1.0)
+    elapsed = time.monotonic() - started
+    timer.join(timeout=1.0)
+
+    assert action is not None
+    assert action.seq == 1
+    assert client.wait_timeouts and client.wait_timeouts[0] is not None
+    assert client.wait_timeouts[0] > 0
+    assert elapsed < 0.2
+    source.close()
+
+
+def test_remote_tracks_reply_late_rate() -> None:
+    client = FakeClient()
+    source = make_remote_source(client, reply_wait_s=0.2, response_timeout_s=30.0)
+    source.start(emulator=None, logger=fight.Logger(timed=False))
+    source._sent_at[1] = time.monotonic() - 0.3
+    client.messages = [decoded_play(1, {"type": "deploy", "slot": 0, "xy_px": (11.0, 22.0), "game_s": 1.0})]
+
+    action = source.step(frame(), 2, 2.0)
+
+    assert action is not None
+    assert source.reply_count == 1
+    assert source.reply_late_count == 1
+    assert source.reply_late_rate == pytest.approx(1.0)
     source.close()
 
 
