@@ -514,6 +514,16 @@ class RemotePlaySource:
             # selector, liveness and the drain must judge the same seq window.
             latest_seq = self._latest_seq
             latest_sent_seq = max(latest_seq, int(seq))
+            # Evaluate liveness before selection updates _last_action_seq: a
+            # reply that _select_action is about to act on is still a usable
+            # reply for the response-timeout clock.
+            had_usable_reply = self._has_recent_message(
+                messages,
+                now,
+                latest_seq=latest_seq,
+                latest_sent_seq=latest_sent_seq,
+                observed_at=self._observed_at,
+            )
             action = self._select_action(
                 messages,
                 latest_seq=latest_seq,
@@ -526,13 +536,7 @@ class RemotePlaySource:
                 self._transient_error_count = 0
             elif self._transient_error_count >= _MAX_CONSECUTIVE_TRANSIENT_ERRORS:
                 raise RemotePlaySourceUpstreamError(self._upstream_failure_message())
-            if self._has_recent_message(
-                messages,
-                now,
-                latest_seq=latest_seq,
-                latest_sent_seq=latest_sent_seq,
-                observed_at=self._observed_at,
-            ):
+            if had_usable_reply:
                 self._last_message_at = now
             elif now - self._last_message_at > self.response_timeout_s:
                 raise TimeoutError(
@@ -762,7 +766,7 @@ class RemotePlaySource:
         observed_at: Mapping[int, float] | None = None,
     ) -> bool:
         newest_sent = max(latest_seq, latest_sent_seq)
-        newest_reply_seq = self._newest_play_reply_seq(
+        newest_reply_seq = self._newest_reply_seq(
             messages,
             latest_seq=latest_seq,
             newest_sent=newest_sent,
@@ -779,22 +783,28 @@ class RemotePlaySource:
             for message in messages
         )
 
-    def _newest_play_reply_seq(
+    def _newest_reply_seq(
         self,
         messages: list[DecodedPlayMessage | DecodedErrorMessage],
         *,
         latest_seq: int,
         newest_sent: int,
     ) -> int | None:
-        """Highest play seq in the batch that is not superseded, future or replayed."""
+        """Highest reply seq in the batch that is not superseded, future or replayed."""
         newest: int | None = None
         for message in messages:
-            if not _is_play_message(message):
-                continue
             seq = message.get("seq")
             if not isinstance(seq, int):
                 continue
-            if seq < latest_seq or seq > newest_sent or seq <= self._last_action_seq:
+            if _is_error_message(message):
+                # Only an error for the current frame is a usable error reply;
+                # it still makes any lower-seq play a previous-frame reply.
+                if seq != newest_sent:
+                    continue
+            elif _is_play_message(message):
+                if seq < latest_seq or seq > newest_sent or seq <= self._last_action_seq:
+                    continue
+            else:
                 continue
             if newest is None or seq > newest:
                 newest = seq
@@ -815,17 +825,18 @@ class RemotePlaySource:
         Play replies must answer a frame in ``[latest_seq, newest_sent]``
         (never superseded by the newest completed frame and never a future seq),
         must not replay an already-actioned seq, and must arrive within
-        ``response_timeout_s`` of their send. The newest frame's reply is
-        accepted regardless of ``stale_after_s`` so a sustained slow link keeps
-        playing instead of skipping every tick; ``stale_after_s`` only bounds
-        older previous-frame replies in the same batch. Errors are fatal only
-        for the current/newest frame.
+        ``response_timeout_s`` of their send. The newest frame's reply (the
+        highest-seq usable reply in the batch, typically the newest completed
+        frame from the previous tick) is accepted regardless of ``stale_after_s``
+        so a sustained slow link keeps playing instead of skipping every tick;
+        ``stale_after_s`` only bounds older previous-frame replies in the same
+        batch. Errors are fatal only for the current/newest frame.
         """
         if _is_error_message(message):
             # Only errors for the current/newest frame are fatal; a late error
-            # for a frame we already moved past is not.
+            # for a frame we already moved past or a future error is not.
             error_seq = message.get("seq")
-            return error_seq is None or error_seq >= newest_sent
+            return error_seq is None or error_seq == newest_sent
         if not _is_play_message(message):
             return False
         seq = message.get("seq")
@@ -869,7 +880,7 @@ class RemotePlaySource:
     ) -> PlayAction | None:
         selected: PlayAction | None = None
         newest_sent = latest_seq if latest_sent_seq is None else max(latest_seq, latest_sent_seq)
-        newest_reply_seq = self._newest_play_reply_seq(
+        newest_reply_seq = self._newest_reply_seq(
             messages,
             latest_seq=latest_seq,
             newest_sent=newest_sent,

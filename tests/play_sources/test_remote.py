@@ -1199,7 +1199,7 @@ def test_remote_sustained_slow_server_plays_latest_instead_of_erroring(
     clock = [1000.0]
     monkeypatch.setattr(remote_module.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(remote_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-    source = make_remote_source(_RttClient(rtt_s=0.8), reply_wait_s=0.2, response_timeout_s=5.0)
+    source = make_remote_source(_RttClient(rtt_s=0.8), reply_wait_s=0.2, response_timeout_s=2.0)
     source.start(emulator=None, logger=fight.Logger(timed=False))
     started = clock[0]
 
@@ -1213,6 +1213,23 @@ def test_remote_sustained_slow_server_plays_latest_instead_of_erroring(
     assert actions == [1, 2, 3, 4, 5]
     assert source._transient_error_count == 0
     source.close()
+
+
+def test_remote_stale_play_dropped_when_current_reply_is_a_transient_error() -> None:
+    source = RemotePlaySource("wss://example.invalid/cnp", stale_after_s=0.5)
+    now = time.monotonic()
+    source._sent_at[5] = now - 5.0
+    play: DecodedPlay = {"type": "deploy", "slot": 1, "xy_px": (10.0, 20.0), "game_s": 1.0}
+
+    action = source._select_action(
+        [decoded_play(5, play), _transient_error(6)],
+        latest_seq=5,
+        latest_sent_seq=6,
+        now=now,
+    )
+
+    assert action is None
+    assert source._transient_error_count == 1
 
 
 def test_remote_duplicate_and_superseded_replies_are_never_acted() -> None:
