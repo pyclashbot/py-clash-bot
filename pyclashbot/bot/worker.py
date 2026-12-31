@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, Protocol
 from pyclashbot.bot.fight import shutdown_battle_outcome
 from pyclashbot.bot.nav import restart_emulator_to_main_menu
 from pyclashbot.bot.play_sources import PlaySourceConfig, PlaySourceConfigError, create_play_source
-from pyclashbot.bot.state_detect import check_if_on_clash_main_menu
 from pyclashbot.bot.states import StateHistory, StateOrder, state_tree
 from pyclashbot.emulators import EmulatorType, get_emulator_registry
 from pyclashbot.emulators.base import EmulatorNotReadyError

@@ -183,7 +183,7 @@ def _run_worker_with_signal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_
     worker = worker_module.WorkerProcess({}, stats_queue, Event(), str(tmp_path / "worker.log"))
     monkeypatch.setattr(worker, "_setup_emulator", lambda *args: object())
 
-    def _loop(_emulator, _jobs, logger) -> bool:
+    def _loop(_emulator, _jobs, logger, _play_source=None) -> bool:
         on_loop(logger)
         worker_module.WorkerProcess._exit_on_signal(15, None)
         return True
