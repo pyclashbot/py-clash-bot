@@ -35,6 +35,7 @@ HAND_CARDS_COORDS = [
 CLOSE_THIS_CHALLENGE_PAGE_BUTTON = (27, 22)
 QUICKMATCH_BUTTON_COORD = (274, 353)  # coord of the quickmatch button after you click the battle button
 EMOTE_BUTTON_COORD = (67, 521)
+EMOTE_CLOSE_X_SAMPLES = ((61, 530), (68, 530), (64, 535), (61, 540), (68, 540))
 EMOTE_ICON_COORDS = [
     (124, 419),
     (182, 420),
