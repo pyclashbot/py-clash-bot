@@ -151,8 +151,10 @@ class WorkerProcess(Process):
                         )
                         return False
                     logger.log(f"Restart #{consecutive_restarts} - attempting to recover")
-                else:
-                    consecutive_restarts = 0  # Reset counter on successful state
+                elif state not in ("start", "restart") and new_state == state_order.states[0]:
+                    # Only a completed job cycle breaks the streak. Recovery and
+                    # skipped jobs can both succeed while the same job keeps failing.
+                    consecutive_restarts = 0
 
                 # A configuration refusal (e.g. incomplete battle deck) is a clean
                 # stop, not a battle failure that should count toward restarts.
