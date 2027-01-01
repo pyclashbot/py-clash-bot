@@ -11782,13 +11782,10 @@ def switch_side():
     assert battle_iar is not None, "battle_iar must be set before calling switch_side()"
     assert bridge_iar is not None, "bridge_iar must be set before calling switch_side()"
     bridge_color_offset = []
-    for i, bridge in enumerate(bridge_pixel):
-        all_coords = [(y, x) for x in range(bridge[0], bridge[0] + 40) for y in range(bridge[1], bridge[1] + 175)]
-        pixel_coords = numpy.array(all_coords)
-        iar_pixels = battle_iar[pixel_coords[:, 0], pixel_coords[:, 1]]
-        bridge_iar_pixels = bridge_iar[pixel_coords[:, 0], pixel_coords[:, 1]]
+    for x, y in bridge_pixel:
+        region = numpy.s_[y : y + 175, x : x + 40]
         # Subtract in a signed type so darker pixels don't wrap around to 255.
-        diff = numpy.subtract(iar_pixels, bridge_iar_pixels, dtype=numpy.int16)
+        diff = numpy.subtract(battle_iar[region], bridge_iar[region], dtype=numpy.int16)
         bridge_color_offset.append(numpy.linalg.norm(diff))
 
     if bridge_color_offset[0] > bridge_color_offset[1]:
