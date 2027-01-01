@@ -421,9 +421,6 @@ def state_tree(
         request = job_list.get(UIField.CLAN_REQUEST_CARDS_USER_TOGGLE.value, False)
         if not donate and not claim and not request:
             logger.log("No clan actions selected. Skipping this state")
-            if not any_fight_mode_enabled(job_list):
-                logger.log("No fight modes enabled, skipping fight chain")
-                return state_order.next_state("end_fight")
             return state_order.next_state(state)
 
         if clan_chat_state(
@@ -433,9 +430,6 @@ def state_tree(
             claim_enabled=claim,
             request_enabled=request,
         ):
-            if not any_fight_mode_enabled(job_list):
-                logger.log("No fight modes enabled, skipping fight chain")
-                return state_order.next_state("end_fight")
             return state_order.next_state(state)
 
         return handle_state_failure(logger, "clan_chat", "clan_chat_state")
