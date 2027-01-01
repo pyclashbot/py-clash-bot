@@ -135,7 +135,8 @@ def _count_gold_crowns(hsv: numpy.ndarray, region: tuple[int, int, int, int]) ->
 def read_post_battle_crown_score(emulator) -> tuple[int, int] | None:
     """Return (player, opponent) crowns from the post-battle banner, or None."""
     image = emulator.screenshot()
-    if image is None:
+    # Gold accents on the main menu can look like a 0-2 loss. Defer to the battle log.
+    if image is None or check_if_on_clash_main_menu(emulator, image=image):
         return None
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     player = _count_gold_crowns(hsv, POST_BATTLE_BOTTOM_CROWNS_REGION)
