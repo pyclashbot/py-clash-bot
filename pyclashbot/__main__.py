@@ -60,11 +60,6 @@ from pyclashbot.utils.subprocess import run as run_command
 initialize_pylogging()
 
 
-def has_no_jobs_selected(job_dict: dict[str, Any]) -> bool:
-    """Check if no start-ready jobs are selected."""
-    return not has_start_ready_job(job_dict)
-
-
 def save_current_settings(values: dict[str, Any]) -> None:
     """Cache the user's current settings."""
     USER_SETTINGS_CACHE.cache_data(values)
@@ -91,7 +86,8 @@ def start_button_event(
     """Start the worker process with the current configuration."""
     job_dictionary = make_job_dictionary(values)
 
-    if has_no_jobs_selected(job_dictionary):
+    # Use the UI keys here. The worker renames card_upgrade_user_toggle to upgrade_user_toggle.
+    if not has_start_ready_job(values):
         no_jobs_popup()
         logger.log("No jobs are selected!")
         return None
