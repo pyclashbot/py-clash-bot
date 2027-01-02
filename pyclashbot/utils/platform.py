@@ -6,6 +6,8 @@ import shutil
 import sys
 from enum import StrEnum, auto
 
+from pyclashbot.utils.constants import APP_NAME
+
 # A recorded fight pack is a directory named "%Y%m%d-%H%M%S-<6 hex>" (see
 # recorder._new_slug). Clearing only matches this pattern so that pointing the
 # recordings folder at a user-chosen directory never deletes unrelated content.
@@ -49,7 +51,7 @@ def get_log_dir(app_name: str) -> str:
     return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), app_name, "logs")
 
 
-def get_recordings_dir(app_name: str = "py-clash-bot", custom_path: str | None = None) -> str:
+def get_recordings_dir(app_name: str = APP_NAME, custom_path: str | None = None) -> str:
     """Return the single source-of-truth directory for recorded fight packs.
 
     Args:
@@ -65,7 +67,7 @@ def get_recordings_dir(app_name: str = "py-clash-bot", custom_path: str | None =
     return os.path.join(get_app_data_dir(app_name), "recordings")
 
 
-def get_recording_zips_dir(app_name: str = "py-clash-bot", custom_path: str | None = None) -> str:
+def get_recording_zips_dir(app_name: str = APP_NAME, custom_path: str | None = None) -> str:
     """Return the directory that holds archived (zipped) recording packs.
 
     A ``zips`` subfolder *inside* the recordings folder, so archives stay under
@@ -147,7 +149,7 @@ def _dir_size(path: str) -> int:
     return total
 
 
-def recordings_total_bytes(app_name: str = "py-clash-bot", custom_path: str | None = None) -> int:
+def recordings_total_bytes(app_name: str = APP_NAME, custom_path: str | None = None) -> int:
     """Total bytes used by recorded fight packs in the recordings folder.
 
     Counts only slug-named pack directories (the same set "Clear recordings"
@@ -165,7 +167,7 @@ def recordings_total_bytes(app_name: str = "py-clash-bot", custom_path: str | No
     return total
 
 
-def recording_zips_total_bytes(app_name: str = "py-clash-bot", custom_path: str | None = None) -> int:
+def recording_zips_total_bytes(app_name: str = APP_NAME, custom_path: str | None = None) -> int:
     """Total bytes used by archived (``.zip``) recording packs in the zips folder.
 
     Counts only ``.zip`` files (the archives produced by recording_archiver), so
@@ -185,7 +187,7 @@ def recording_zips_total_bytes(app_name: str = "py-clash-bot", custom_path: str 
     return total
 
 
-def recordings_total_bytes_all_locations(app_name: str = "py-clash-bot", custom_path: str | None = None) -> int:
+def recordings_total_bytes_all_locations(app_name: str = APP_NAME, custom_path: str | None = None) -> int:
     """Total recording bytes (loose packs + zip archives) across all locations.
 
     Always counts the default app-data recordings folder and its zips folder;
@@ -202,7 +204,7 @@ def recordings_total_bytes_all_locations(app_name: str = "py-clash-bot", custom_
     return total
 
 
-def clear_recordings(app_name: str = "py-clash-bot", custom_path: str | None = None) -> tuple[int, int]:
+def clear_recordings(app_name: str = APP_NAME, custom_path: str | None = None) -> tuple[int, int]:
     """Delete every recorded fight pack. Returns (packs_removed, bytes_freed).
 
     Manual only: nothing in the bot calls this automatically. Wired to the

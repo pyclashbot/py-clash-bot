@@ -42,6 +42,8 @@ from pyclashbot.interface.enums import (
     has_start_ready_job,
 )
 from pyclashbot.interface.widgets import DualRingGauge
+from pyclashbot.utils.constants import APP_NAME
+from pyclashbot.utils.diagnostics import build_diagnostics_report
 from pyclashbot.utils.platform import (
     LOW_DISK_SPACE_BYTES,
     clear_recordings,
@@ -146,7 +148,7 @@ class PyClashBotUI(ttk.Window):
 
     def __init__(self) -> None:
         super().__init__(themename=self.DEFAULT_THEME)
-        self.title("py-clash-bot")
+        self.title(APP_NAME)
         self._set_window_icon()
         self.geometry(f"{self.DEFAULT_WIDTH}x{self.DEFAULT_HEIGHT}")
         self.resizable(True, True)
@@ -1246,7 +1248,7 @@ class PyClashBotUI(ttk.Window):
         self._traces.append((self.recording_folder_path_var, feedback_trace))
         self._update_recording_folder_feedback()
 
-        self.open_logs_btn, self.open_recordings_btn = self._compact_action_button_row(
+        self.open_logs_btn, self.open_recordings_btn, self.copy_diagnostics_btn = self._compact_action_button_row(
             data_frame,
             {
                 "text": "View Logs",
@@ -1257,6 +1259,11 @@ class PyClashBotUI(ttk.Window):
                 "text": "View Recordings",
                 "bootstyle": "secondary",
                 "command": self._on_open_recordings_clicked,
+            },
+            {
+                "text": "Copy diagnostics",
+                "bootstyle": "secondary",
+                "command": self._on_copy_diagnostics_clicked,
             },
         )
 
@@ -1561,6 +1568,18 @@ class PyClashBotUI(ttk.Window):
     def _on_open_recordings_clicked(self) -> None:
         if self._open_recordings_callback:
             self._open_recordings_callback()
+
+    def _on_copy_diagnostics_clicked(self) -> None:
+        """Copy a support-ready diagnostics report to the clipboard."""
+        report = build_diagnostics_report(self.get_all_values())
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(report)
+            self.update_idletasks()
+        except tk.TclError:
+            self.append_log("Could not copy diagnostics to the clipboard.")
+            return
+        self.append_log("Diagnostics copied to clipboard.")
 
     def _on_browse_recording_folder(self) -> None:
         folder = tkinter.filedialog.askdirectory(
